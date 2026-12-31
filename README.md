@@ -25,7 +25,7 @@
 | 域名管理 | 「域名管理」一页集中配置：访问域名、对外端口、访问协议（HTTPS / HTTP）、服务器 IPv4/IPv6、DNS 服务商与云平台账号（如腾讯云 SecretId / SecretKey）。同一套账号用于**自动写入解析记录**（`connect.<domain>` 与 `*.<domain>` 的 A/AAAA）和 **ACME DNS-01 证书**；HTTP 模式无需云平台账号与证书；也支持手动解析 |
 | HTTPS 证书 | 自签 ECDSA P-256（域名变更自动重签，覆盖 `<domain>`、`*.<domain>`、`connect.<domain>`、`localhost`、`127.0.0.1`、`::1`）；上传证书校验（PEM、未过期、必须覆盖 `connect.<domain>` 与探测域 `probe.<domain>`）；ACME 申请 `<domain>` 与 `*.<domain>` 泛域名证书；证书热加载，30 天内自动续期；访问检查（域名解析、泛域名解析、逐条记录是否生效、证书覆盖） |
 | 安全 | 写 API 校验 `Origin` 与 `Host`；未知 `/api` 返回 JSON 404；控制台 HTML 带 CSP、X-Frame-Options、X-Content-Type-Options、Referrer-Policy；敏感字段（ACME 凭据、私钥、令牌）永不回显；审计日志记录初始化、登录、账号、主机、环境、配对、撤销、域名/DNS、证书等操作，保留 90 天，可导出 CSV/JSON |
-| CI / 发布 | GitHub Actions：前端构建 + `gofmt` + `go vet` + `go test -race` + 二进制构建；**推送 `vX.Y.Z` 标签即发版**：自动构建并推送多架构（amd64/arm64）版本镜像到 GHCR（`ghcr.io/myflv/t3-harbor`、`ghcr.io/myflv/t3-harbor-agent`），同时创建 GitHub Release；普通分支推送不触发，PR 只做测试与构建校验，也可手动触发 |
+| CI / 发布 | GitHub Actions：前端构建 + `gofmt` + `go vet` + `go test -race` + 二进制构建；**推送 `vX.Y.Z` 标签即发版**：服务端自动构建并推送多架构（amd64/arm64）镜像 `ghcr.io/myflv/t3-harbor`，客户端 `t3harbor-agent` 以二进制形式（linux/darwin × amd64/arm64）上传到 GitHub Release；普通分支推送不触发，PR 只做测试与构建校验，也可手动触发 |
 
 ## 快速开始
 
@@ -67,16 +67,17 @@ docker compose up -d
 docker compose logs -f hub
 ```
 
-主机端 agent 通常直接跑在宿主机上（推荐，因为它要管理本机的 t3code 进程与数据）；也提供了 `ghcr.io/myflv/t3-harbor-agent` 镜像，但镜像不内置 `t3` CLI，需要挂载 t3 发行目录并传 `--t3`：
+主机端 agent 通常直接跑在宿主机上（推荐，因为它要管理本机的 t3code 进程与数据）。客户端不提供 Docker 镜像，而是随 GitHub Release 发布二进制（`linux` / `darwin` × `amd64` / `arm64`）：
 
 ```bash
-docker run -d --name t3harbor-agent --restart unless-stopped --network host \
-  -e T3HARBOR_HUB=https://connect.t3.100172.xyz:7443 \
-  -e T3HARBOR_TOKEN=t3h_... \
-  -v t3harbor-agent-data:/data \
-  -v /opt/t3:/opt/t3:ro \
-  ghcr.io/myflv/t3-harbor-agent:latest --t3 /opt/t3/t3
+# 以 Linux amd64 为例，按主机平台选择对应文件（见 Releases 页面）
+curl -LO https://github.com/myflv/t3-harbor/releases/download/v0.3.0/t3harbor-agent_0.3.0_linux_amd64.tar.gz
+tar -xzf t3harbor-agent_0.3.0_linux_amd64.tar.gz
+sudo install -m 0755 t3harbor-agent /usr/local/bin/t3harbor-agent
+t3harbor-agent --version
 ```
+
+每次发版同时上传 `t3harbor-agent_<version>_checksums.txt` 用于 SHA-256 校验。
 
 ### 从源码构建
 
@@ -257,10 +258,14 @@ git push origin v0.3.0
 推送 `vX.Y.Z` 标签后，GitHub Actions 会自动：
 
 1. 运行前端构建、`gofmt`、`go vet`、`go test -race`；
-2. 构建并推送多架构（`linux/amd64` / `linux/arm64`）镜像到 GHCR：
+2. 仅构建并推送服务端 Hub 多架构镜像到 GHCR（`linux/amd64` / `linux/arm64`）：
    - `ghcr.io/myflv/t3-harbor:0.3.0`（版本）、`:0.3`（次版本）、`:latest`、`:sha-xxxxxxx`
-   - 同样标签规则发布 `ghcr.io/myflv/t3-harbor-agent`
-3. 创建 GitHub Release（自动生成变更说明）。
+3. 在 GitHub Release 中自动生成变更说明，并上传客户端 `t3harbor-agent` 二进制与校验文件：
+   - `t3harbor-agent_0.3.0_linux_amd64.tar.gz`
+   - `t3harbor-agent_0.3.0_linux_arm64.tar.gz`
+   - `t3harbor-agent_0.3.0_darwin_amd64.tar.gz`
+   - `t3harbor-agent_0.3.0_darwin_arm64.tar.gz`
+   - `t3harbor-agent_0.3.0_checksums.txt`（SHA-256）
 
 说明：
 
@@ -294,7 +299,7 @@ web/                 Vue 3 + Vite 控制台
   src/store.js       真实 API 调用、轮询与视图状态
   src/style.css      设计 token 与组件样式
 docs/architecture.md 架构设计文档
-Dockerfile           多阶段构建（hub / agent 两个 target）
+Dockerfile           多阶段构建（web → build → hub 镜像）
 docker-compose.yml   host 网络编排示例
-.github/workflows/ci.yml  CI：测试、构建并发布 GHCR 镜像
+.github/workflows/ci.yml  CI：测试、发布 Hub 镜像与 Release 客户端二进制
 ```

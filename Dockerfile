@@ -58,12 +58,3 @@ USER t3harbor
 EXPOSE 18443
 ENTRYPOINT ["t3harbor"]
 CMD ["--addr", ":18443", "--data-dir", "/data"]
-
-# ---------------------------------------------------------------------------
-# 4b. Agent image: ghcr.io/myflv/t3-harbor-agent
-#     The t3 CLI is not bundled (mount your t3 distribution and pass --t3).
-# ---------------------------------------------------------------------------
-FROM base AS agent
-COPY --from=build /out/t3harbor-agent /usr/local/bin/t3harbor-agent
-USER t3harbor
-ENTRYPOINT ["t3harbor-agent"]
