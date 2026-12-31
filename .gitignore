@@ -1,0 +1,12 @@
+# dependencies
+web/node_modules/
+
+# frontend build output (embedded into the Go binary at build time)
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+
+# local binaries and artifacts
+/bin/
+/t3harbor
+*.test
+.DS_Store
