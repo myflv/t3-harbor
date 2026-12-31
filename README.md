@@ -67,23 +67,13 @@ docker compose up -d
 docker compose logs -f hub
 ```
 
-主机端 agent 通常直接跑在宿主机上（推荐，因为它要管理本机的 t3code 进程与数据）。客户端不提供 Docker 镜像，而是随 GitHub Release 发布二进制（`linux` / `darwin` × `amd64` / `arm64`），用安装脚本一键下载并校验（控制台「添加主机」弹窗也会给出带当前 Hub 版本的命令）：
+主机端 agent 通常直接跑在宿主机上（推荐，因为它要管理本机的 t3code 进程与数据）。客户端不提供 Docker 镜像，而是随 GitHub Release 发布二进制（`linux` / `darwin` × `amd64` / `arm64`），在主机上复制执行下面的命令即可安装（控制台「添加主机」弹窗会给出带当前 Hub 版本的同款命令）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/myflv/t3-harbor/main/scripts/install.sh | sh -s -- --version v0.3.0
+V=0.3.0; OS=$(uname -s | tr '[:upper:]' '[:lower:]'); ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/'); D=$(mktemp -d); S=$(command -v sudo 2>/dev/null || :); curl -fsSL "https://github.com/myflv/t3-harbor/releases/download/v0.3.0/t3harbor-agent_0.3.0_${OS}_${ARCH}.tar.gz" | tar -xz -C "$D" && $S install -m 0755 "$D/t3harbor-agent" /usr/local/bin/t3harbor-agent && t3harbor-agent --version
 ```
 
-脚本会自动识别系统与架构，下载对应 Release 包、校验 SHA-256 并安装到 `/usr/local/bin`（无写权限时使用 `sudo`；也可以用 `--dir ~/.local/bin` 指定目录）。手动安装等价于：
-
-```bash
-# 以 Linux amd64 为例，按主机平台选择对应文件（见 Releases 页面）
-curl -LO https://github.com/myflv/t3-harbor/releases/download/v0.3.0/t3harbor-agent_0.3.0_linux_amd64.tar.gz
-tar -xzf t3harbor-agent_0.3.0_linux_amd64.tar.gz
-sudo install -m 0755 t3harbor-agent /usr/local/bin/t3harbor-agent
-t3harbor-agent --version
-```
-
-每次发版同时上传 `t3harbor-agent_<version>_checksums.txt` 用于 SHA-256 校验。
+命令会自动识别 Linux / macOS 与架构，下载当前版本的 Release 包并安装到 `/usr/local/bin`（存在 `sudo` 时自动使用）。每次发版同时上传 `t3harbor-agent_<version>_checksums.txt` 用于 SHA-256 校验。
 
 ### 从源码构建
 
@@ -127,10 +117,10 @@ go install github.com/myflv/t3-harbor/cmd/t3harbor-agent@latest
 
 ### 接入主机
 
-控制台点「添加主机」，得到一次性令牌和两条命令：
+控制台点「添加主机」，得到一次性令牌和两条可复制的命令：
 
 ```bash
-go install github.com/myflv/t3-harbor/cmd/t3harbor-agent@latest
+V=0.3.0; OS=$(uname -s | tr '[:upper:]' '[:lower:]'); ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/'); D=$(mktemp -d); S=$(command -v sudo 2>/dev/null || :); curl -fsSL "https://github.com/myflv/t3-harbor/releases/download/v0.3.0/t3harbor-agent_0.3.0_${OS}_${ARCH}.tar.gz" | tar -xz -C "$D" && $S install -m 0755 "$D/t3harbor-agent" /usr/local/bin/t3harbor-agent && t3harbor-agent --version
 t3harbor-agent --hub https://connect.t3.100172.xyz:7443 --token t3h_...
 ```
 
@@ -304,7 +294,6 @@ web/                 Vue 3 + Vite 控制台
   src/components/    弹窗、配对二维码、命令面板、图标
   src/store.js       真实 API 调用、轮询与视图状态
   src/style.css      设计 token 与组件样式
-scripts/install.sh   客户端一键安装脚本（下载 Release 二进制并校验 SHA-256）
 docs/architecture.md 架构设计文档
 Dockerfile           多阶段构建（web → build → hub 镜像）
 docker-compose.yml   host 网络编排示例

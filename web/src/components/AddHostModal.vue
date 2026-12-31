@@ -16,10 +16,18 @@ const hubOrigin = computed(() => {
 })
 const selfSigned = computed(() => (state.meta?.tlsMode || 'selfsigned') === 'selfsigned')
 const installCmd = computed(() => {
-  const v = String(state.meta?.version || '').trim()
-  const isRelease = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(v)
-  const tail = isRelease ? `sh -s -- --version v${v}` : 'sh'
-  return `curl -fsSL https://raw.githubusercontent.com/myflv/t3-harbor/main/scripts/install.sh | ${tail}`
+  const raw = String(state.meta?.version || '').trim().replace(/^v/, '')
+  const isRelease = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(raw)
+  const v = isRelease ? raw : '0.3.0'
+  const url = `https://github.com/myflv/t3-harbor/releases/download/v${v}/t3harbor-agent_${v}_` + '${OS}_${ARCH}.tar.gz'
+  const setup = [
+    `V=${v}`,
+    "OS=$(uname -s | tr '[:upper:]' '[:lower:]')",
+    "ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')",
+    'D=$(mktemp -d)',
+    'S=$(command -v sudo 2>/dev/null || :)',
+  ].join('; ')
+  return `${setup}; curl -fsSL "${url}" | tar -xz -C "$D" && $S install -m 0755 "$D/t3harbor-agent" /usr/local/bin/t3harbor-agent && t3harbor-agent --version`
 })
 const runCmd = computed(() => {
   const insecure = selfSigned.value ? ' --insecure' : ''
@@ -105,7 +113,7 @@ async function finish() {
 
       <div class="cmd-step">
         <div class="cmd-step-head">
-          <span class="field-label">1 · 安装 agent（自动识别平台，从 GitHub Release 下载并校验 SHA-256；主机上还需要已安装 t3 CLI）</span>
+          <span class="field-label">1 · 安装 agent（复制到主机执行，自动识别 Linux / macOS 与架构下载 Release 二进制；主机上还需要已安装 t3 CLI）</span>
           <button class="btn btn-sm btn-quiet" type="button" @click="copyText(installCmd)">复制</button>
         </div>
         <pre class="cmd-box"><code>{{ installCmd }}</code></pre>
