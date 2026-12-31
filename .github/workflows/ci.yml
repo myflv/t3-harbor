@@ -1,8 +1,8 @@
 name: CI
 
 on:
+  # 只在版本标签、PR 和手动触发时运行；普通分支推送不触发，避免与 tag 发版重复跑
   push:
-    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:

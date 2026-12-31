@@ -25,7 +25,7 @@
 | 域名管理 | 「域名管理」一页集中配置：访问域名、对外端口、访问协议（HTTPS / HTTP）、服务器 IPv4/IPv6、DNS 服务商与云平台账号（如腾讯云 SecretId / SecretKey）。同一套账号用于**自动写入解析记录**（`connect.<domain>` 与 `*.<domain>` 的 A/AAAA）和 **ACME DNS-01 证书**；HTTP 模式无需云平台账号与证书；也支持手动解析 |
 | HTTPS 证书 | 自签 ECDSA P-256（域名变更自动重签，覆盖 `<domain>`、`*.<domain>`、`connect.<domain>`、`localhost`、`127.0.0.1`、`::1`）；上传证书校验（PEM、未过期、必须覆盖 `connect.<domain>` 与探测域 `probe.<domain>`）；ACME 申请 `<domain>` 与 `*.<domain>` 泛域名证书；证书热加载，30 天内自动续期；访问检查（域名解析、泛域名解析、逐条记录是否生效、证书覆盖） |
 | 安全 | 写 API 校验 `Origin` 与 `Host`；未知 `/api` 返回 JSON 404；控制台 HTML 带 CSP、X-Frame-Options、X-Content-Type-Options、Referrer-Policy；敏感字段（ACME 凭据、私钥、令牌）永不回显；审计日志记录初始化、登录、账号、主机、环境、配对、撤销、域名/DNS、证书等操作，保留 90 天，可导出 CSV/JSON |
-| CI / 发布 | GitHub Actions：前端构建 + `gofmt` + `go vet` + `go test -race` + 二进制构建；**推送 `vX.Y.Z` 标签即发版**：自动构建并推送多架构（amd64/arm64）版本镜像到 GHCR（`ghcr.io/myflv/t3-harbor`、`ghcr.io/myflv/t3-harbor-agent`），同时创建 GitHub Release；`main` 只推送 `main`/`sha` 开发镜像，不覆盖 `latest`；PR 仅构建校验不推送 |
+| CI / 发布 | GitHub Actions：前端构建 + `gofmt` + `go vet` + `go test -race` + 二进制构建；**推送 `vX.Y.Z` 标签即发版**：自动构建并推送多架构（amd64/arm64）版本镜像到 GHCR（`ghcr.io/myflv/t3-harbor`、`ghcr.io/myflv/t3-harbor-agent`），同时创建 GitHub Release；普通分支推送不触发，PR 只做测试与构建校验，也可手动触发 |
 
 ## 快速开始
 
@@ -38,7 +38,7 @@
 
 ### Docker 部署（推荐）
 
-镜像由 CI 自动发布到 GHCR（推送 `vX.Y.Z` 标签发版：版本标签 `X.Y.Z`、`X.Y` 与 `latest`；`main` 分支只出 `main`、`sha-*` 开发镜像；支持 `linux/amd64` 与 `linux/arm64`）：
+镜像由 CI 自动发布到 GHCR（推送 `vX.Y.Z` 标签发版：版本标签 `X.Y.Z`、`X.Y` 与 `latest`；支持 `linux/amd64` 与 `linux/arm64`）：
 
 ```bash
 # 直接使用 host 网络；用本机目录保存 SQLite、证书与 ACME 状态
@@ -266,7 +266,7 @@ git push origin v0.3.0
 
 - 版本号会注入二进制与镜像：`t3harbor --version`、控制台页脚、`/api/health` 以及 agent 上报的版本都显示 `0.3.0`。
 - 预发布标签（如 `v0.4.0-rc.1`）只生成 `0.4.0-rc.1` 与 `sha-*`，不会移动 `latest` 和 `0.4`。
-- 普通 `main` 推送只跑测试并推送 `:main`、`:sha-xxxxxxx` 开发镜像，不覆盖 `latest`；PR 只做构建校验，不推送镜像。
+- 普通分支推送不触发 CI（只认版本标签，避免和发版重复跑）；PR 会跑测试与构建校验但不推送镜像；也可以在 Actions 页面手动触发。
 - 生产部署建议锁定版本标签（如 `ghcr.io/myflv/t3-harbor:0.3.0`），升级时改标签重启即可；`latest` 始终指向最新正式版。
 
 ## 目录结构

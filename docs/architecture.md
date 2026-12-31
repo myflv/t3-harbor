@@ -257,6 +257,6 @@ Hub DB（唯一真相源）                      Agent（执行器，本地 stat
 
 - **ACME 真实云验证**：六个 DNS 适配器的签名、记录增删与清理均有基于假 HTTP 端点的单元测试，但仓库内没有真实云凭据，未在真实 DNS 服务商上完成端到端签发。上线前请用 ACME staging 或测试域名验证一次。
 - **单节点**：SQLite 与内存隧道表决定了当前版本只支持单 Hub 实例；多副本方案见第 9 节。
-- **构建与发布**：`Dockerfile` 多阶段构建（`web` → `build` → `hub` / `agent`）；推送 `vX.Y.Z` 标签触发 CI 测试通过后构建并推送 GHCR 多架构镜像（`X.Y.Z`、`X.Y`、`latest`）并创建 GitHub Release，版本号经 `-ldflags -X` 注入 `hub.Version`/`agent.Version`；`main` 仅推送 `main`/`sha` 开发标签，不覆盖 `latest`；镜像以非 root（uid 10001）运行，`/data` 为持久化目录。
+- **构建与发布**：`Dockerfile` 多阶段构建（`web` → `build` → `hub` / `agent`）；推送 `vX.Y.Z` 标签触发 CI 测试通过后构建并推送 GHCR 多架构镜像（`X.Y.Z`、`X.Y`、`latest`）并创建 GitHub Release，版本号经 `-ldflags -X` 注入 `hub.Version`/`agent.Version`；普通分支推送不触发 CI，PR 仅做测试与构建校验；镜像以非 root（uid 10001）运行，`/data` 为持久化目录。
 - **t3code 依赖**：主机必须安装 t3 CLI；不同版本的 `t3 pair` / `t3 auth session` 输出格式变化由 `internal/agent` 的解析层隔离，需要跟随适配。
 - **环境访问控制**：Hub 不拦截环境子树请求，由 t3code 自身的会话校验保证安全；如果未来需要在 Hub 侧加统一门禁，可在 `EnvProxy.ServeEnv` 前加一层校验中间件。
