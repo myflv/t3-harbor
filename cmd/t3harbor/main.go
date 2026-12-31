@@ -1,15 +1,19 @@
 // Command t3harbor runs the T3 Harbor hub: TLS termination, host-based
-// routing, console UI and (later) the tunnel endpoint for host agents.
+// routing, console UI and the tunnel endpoint for host agents.
 package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,29 +22,81 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", ":18443", "address to listen on")
+	var (
+		addr          = flag.String("addr", ":18443", "TLS listen address")
+		dataDir       = flag.String("data-dir", "./data", "directory for the database and TLS state")
+		domain        = flag.String("domain", "", "public base domain, e.g. t3.example.com (can also be set in the console)")
+		publicPort    = flag.Int("public-port", 0, "public port used in generated URLs (defaults to the listen port)")
+		adminUser     = flag.String("admin-user", "admin", "bootstrap admin login name (first start only)")
+		adminPassword = flag.String("admin-password", os.Getenv("T3HARBOR_ADMIN_PASSWORD"), "bootstrap admin password (first start only; random if empty)")
+		adminName     = flag.String("admin-name", "管理员", "bootstrap admin display name (first start only)")
+		showVersion   = flag.Bool("version", false, "print version and exit")
+	)
 	flag.Parse()
 
-	srv := &http.Server{
-		Addr:              *addr,
-		Handler:           hub.New(web.Assets()).Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
+	if *showVersion {
+		fmt.Println("t3harbor", hub.Version)
+		return
+	}
+
+	logger := log.New(os.Stderr, "t3harbor: ", log.LstdFlags|log.Lmsgprefix)
+	server, err := hub.NewServer(hub.Config{
+		Addr:          *addr,
+		DataDir:       *dataDir,
+		Domain:        *domain,
+		PublicPort:    *publicPort,
+		AdminUsername: *adminUser,
+		AdminPassword: *adminPassword,
+		AdminName:     *adminName,
+		Log:           logger,
+	}, web.Assets())
+	if err != nil {
+		logger.Fatalf("start: %v", err)
+	}
+	defer func() { _ = server.Close() }()
+
+	if pw := server.InitialAdminPassword(); pw != "" {
+		fmt.Fprintf(os.Stderr, "\n  T3 Harbor 已创建初始管理员账号（只显示一次）\n    账号：%s\n    密码：%s\n  登录后请在右上角账号菜单中修改密码。\n\n", *adminUser, pw)
+	}
+
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		logger.Fatalf("listen %s: %v", *addr, err)
+	}
+	tlsLn := tls.NewListener(ln, server.CertManager().TLSConfig())
+	httpSrv := &http.Server{
+		Handler:           server.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		ErrorLog:          logger,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	go func() {
-		log.Printf("t3harbor %s listening on %s", hub.Version, *addr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("listen: %v", err)
+		port := *addr
+		if _, p, err := net.SplitHostPort(*addr); err == nil {
+			port = p
+		} else if strings.HasPrefix(port, ":") {
+			port = port[1:]
+		}
+		logger.Printf("%s listening on https://%s (data: %s)", hub.Version, *addr, *dataDir)
+		if *domain != "" {
+			logger.Printf("console: https://connect.%s:%s", *domain, port)
+		} else {
+			logger.Printf("console: https://localhost:%s (configure a domain in the console to expose environments)", port)
+		}
+		if err := httpSrv.Serve(tlsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Printf("serve: %v", err)
+			stop()
 		}
 	}()
 
 	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Printf("shutdown: %v", err)
+	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+		logger.Printf("shutdown: %v", err)
 	}
 }

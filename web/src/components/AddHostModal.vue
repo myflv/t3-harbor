@@ -1,76 +1,128 @@
 <script setup>
 import { computed, ref } from 'vue'
 import Modal from './Modal.vue'
-import { closeModal, copyText, randomToken, toast } from '../store.js'
+import { closeModal, copyText, createHost, refreshAll, state, toast } from '../store.js'
 
-const token = ref(`hbr_${randomToken(24)}`)
-const active = ref('linux')
+const step = ref('form')
+const name = ref('')
+const busy = ref(false)
+const error = ref('')
+const created = ref(null)
 
-const tabs = [
-  {
-    key: 'linux',
-    label: 'Linux',
-    cmd: `curl -fsSL https://connect.t3.example.com:18443/install.sh | sh -s -- --hub https://connect.t3.example.com:18443 --token ${token.value}`,
-  },
-  {
-    key: 'macos',
-    label: 'macOS',
-    cmd: `brew install myflv/tap/t3harbor && t3harbor agent --hub https://connect.t3.example.com:18443 --token ${token.value}`,
-  },
-  {
-    key: 'docker',
-    label: 'Docker',
-    cmd: `docker run -d --name t3harbor-agent --restart unless-stopped \\\n  -e T3HARBOR_HUB=https://connect.t3.example.com:18443 \\\n  -e T3HARBOR_TOKEN=${token.value} \\\n  ghcr.io/myflv/t3harbor-agent:latest`,
-  },
-]
+const hubOrigin = computed(() => {
+  const consoleUrl = state.meta?.consoleUrl
+  if (consoleUrl) return consoleUrl
+  return window.location.origin
+})
+const selfSigned = computed(() => (state.meta?.tlsMode || 'selfsigned') === 'selfsigned')
+const installCmd = 'go install github.com/myflv/t3-harbor/cmd/t3harbor-agent@latest'
+const runCmd = computed(() => {
+  const insecure = selfSigned.value ? ' --insecure' : ''
+  return `t3harbor-agent --hub ${hubOrigin.value} --token ${created.value?.token || ''}${insecure}`
+})
 
-const current = computed(() => tabs.find((t) => t.key === active.value) || tabs[0])
-
-function done() {
-  closeModal()
-  toast('已复制安装命令，请在主机上执行')
+async function submit() {
+  const value = name.value.trim()
+  if (!value) {
+    error.value = '请填写主机名称'
+    return
+  }
+  busy.value = true
+  error.value = ''
+  try {
+    created.value = await createHost(value)
+    step.value = 'done'
+  } catch (err) {
+    error.value = err.message || '创建主机失败'
+  } finally {
+    busy.value = false
+  }
 }
 
-function copyCmd() {
-  copyText(current.value.cmd)
+async function finish() {
+  closeModal()
+  await refreshAll()
+  toast('主机已创建，请在主机上运行 agent')
 }
 </script>
 
 <template>
-  <Modal title="添加主机" subtitle="在要接入的主机上执行，主机端会常驻运行并托管 t3code" @close="closeModal">
+  <Modal
+    v-if="step === 'form'"
+    title="添加主机"
+    subtitle="在要接入的机器上常驻运行 agent，由它托管 t3code 并主动连接 Hub"
+    @close="closeModal"
+  >
+    <form class="modal-body" novalidate @submit.prevent="submit">
+      <label class="field">
+        <span class="field-label">主机名称</span>
+        <input
+          id="host-name"
+          v-model="name"
+          class="input"
+          type="text"
+          placeholder="例如：书房 Mac mini"
+          maxlength="48"
+          autocomplete="off"
+        />
+        <span v-if="error" class="field-error" role="alert">{{ error }}</span>
+        <span v-else class="field-hint">只用于在面板里识别，不影响访问地址。</span>
+      </label>
+      <p class="modal-note">
+        创建后会生成一条仅供这台主机使用的接入令牌。令牌只显示一次；之后可以随时重新生成，旧令牌立即失效。
+      </p>
+      <div class="modal-actions">
+        <button class="btn" type="button" @click="closeModal">取消</button>
+        <button class="btn btn-primary" type="submit" :disabled="busy">
+          {{ busy ? '创建中…' : '创建主机' }}
+        </button>
+      </div>
+    </form>
+  </Modal>
+
+  <Modal
+    v-else
+    title="主机已创建"
+    :subtitle="`在「${created?.host?.name}」上执行下面的命令`"
+    wide
+    @close="finish"
+  >
     <div class="modal-body">
       <div class="token-row">
-        <div>
-          <span class="field-label">主机接入令牌</span>
-          <code class="token-value">{{ token }}</code>
+        <div style="min-width: 0">
+          <span class="field-label">主机接入令牌（只显示一次）</span>
+          <code class="token-value" data-testid="host-token">{{ created?.token }}</code>
         </div>
-        <button class="btn btn-sm" type="button" @click="copyText(token)">
+        <button class="btn btn-sm" type="button" @click="copyText(created?.token || '')">
           <svg class="ic"><use href="#i-copy" /></svg>复制
         </button>
       </div>
 
-      <div class="cmd-tabs" role="tablist" aria-label="主机系统">
-        <button
-          v-for="t in tabs"
-          :key="t.key"
-          class="cmd-tab"
-          :class="{ active: active === t.key }"
-          type="button"
-          role="tab"
-          :aria-selected="active === t.key"
-          @click="active = t.key"
-        >
-          {{ t.label }}
-        </button>
+      <div class="cmd-step">
+        <div class="cmd-step-head">
+          <span class="field-label">1 · 安装 agent（需要 Go 1.21+，主机上还需要已安装 t3 CLI）</span>
+          <button class="btn btn-sm btn-quiet" type="button" @click="copyText(installCmd)">复制</button>
+        </div>
+        <pre class="cmd-box"><code>{{ installCmd }}</code></pre>
       </div>
-      <pre class="cmd-box"><code>{{ current.cmd }}</code></pre>
+
+      <div class="cmd-step">
+        <div class="cmd-step-head">
+          <span class="field-label">2 · 运行 agent</span>
+          <button class="btn btn-sm btn-quiet" type="button" @click="copyText(runCmd)">复制</button>
+        </div>
+        <pre class="cmd-box"><code>{{ runCmd }}</code></pre>
+      </div>
+
       <p class="modal-note">
-        执行后，主机端会通过出站连接接入 Hub，不需要公网 IP 或端口映射。环境出现在列表后，就可以为设备生成配对二维码。
+        agent 会主动出站连接 Hub，不需要公网 IP 或端口映射；断线后自动重连，主机上的 t3code 不受影响。
+        <template v-if="selfSigned">
+          Hub 当前使用自签证书，因此命令带 <code>--insecure</code>；申请或上传受信任证书后可以去掉。
+        </template>
       </p>
 
       <div class="modal-actions">
-        <button class="btn" type="button" @click="closeModal">取消</button>
-        <button class="btn btn-primary" type="button" @click="done">复制命令</button>
+        <button class="btn btn-primary" type="button" @click="finish">我已复制，完成</button>
       </div>
     </div>
   </Modal>

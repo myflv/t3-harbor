@@ -1,154 +1,229 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { state, openModal, copyText, removeEnv, toast, closeModal } from '../store.js'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import {
+  copyText,
+  openConfirm,
+  openModal,
+  removeEnv,
+  setEnvDesired,
+  state,
+  toast,
+} from '../store.js'
 
 const query = ref('')
 const filter = ref('all')
-const menuFor = ref(null)
+const menuId = ref('')
+const busyId = ref('')
 
-const onlineCount = computed(() => state.envs.filter((e) => e.online).length)
-const offlineCount = computed(() => state.envs.length - onlineCount.value)
+const counts = computed(() => {
+  const envs = state.envs
+  return {
+    all: envs.length,
+    online: envs.filter((e) => e.online).length,
+    offline: envs.filter((e) => !e.online).length,
+  }
+})
 
-const rows = computed(() => {
+const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
-  return state.envs.filter((env) => {
-    if (filter.value === 'online' && !env.online) return false
-    if (filter.value === 'offline' && env.online) return false
+  return state.envs.filter((e) => {
+    if (filter.value === 'online' && !e.online) return false
+    if (filter.value === 'offline' && e.online) return false
     if (!q) return true
-    return `${env.name} ${env.host} ${env.addr}`.toLowerCase().includes(q)
+    return [e.name, e.hostName, e.url, e.addr, e.ownerName, e.mode]
+      .filter(Boolean)
+      .some((v) => String(v).toLowerCase().includes(q))
   })
 })
 
-function toggleMenu(name) {
-  menuFor.value = menuFor.value === name ? null : name
+function statusOf(e) {
+  if (!e.hostOnline) return { cls: 'warn', text: '主机离线' }
+  if (!e.desiredRunning) return { cls: '', text: '已停止' }
+  if (!e.running) return { cls: 'warn', text: '启动中' }
+  return { cls: 'ok', text: '运行中' }
 }
 
-function copyAddr(env) {
-  menuFor.value = null
-  copyText(`https://${env.addr}:18443`)
+function toggleMenu(id) {
+  menuId.value = menuId.value === id ? '' : id
 }
 
-function askRemove(env) {
-  menuFor.value = null
-  openModal({
-    kind: 'confirm',
-    title: '移除环境',
-    message: `移除 ${env.name} 后，它的访问地址和配对二维码会立即失效。主机上的 t3code 与数据不会被删除，之后可以重新接入。`,
+function onWindowClick() {
+  menuId.value = ''
+}
+
+function openPair(e) {
+  menuId.value = ''
+  openModal({ kind: 'pair', envId: e.id, envName: e.name })
+}
+
+async function toggleRun(e) {
+  if (busyId.value) return
+  const next = !e.desiredRunning
+  busyId.value = e.id
+  try {
+    const updated = await setEnvDesired(e.id, next)
+    toast(next ? `已请求启动环境 ${e.name}` : `已请求停止环境 ${e.name}`)
+    if (!next && updated) {
+      // Nothing else to do; polling will settle the final state.
+    }
+  } catch (err) {
+    toast(err?.message || '操作失败')
+  } finally {
+    busyId.value = ''
+  }
+}
+
+function confirmRemove(e) {
+  menuId.value = ''
+  openConfirm({
+    title: `移除环境 ${e.name}`,
+    message: `移除后，主机上将停止对应的 t3code 进程，但数据目录会保留；已配对的设备将无法再访问 ${e.url || e.name}。`,
     confirmText: '移除环境',
     tone: 'danger',
-    onConfirm: () => {
-      removeEnv(env.name)
-      toast(`已移除环境 ${env.name}`)
+    onConfirm: async () => {
+      await removeEnv(e.id)
+      toast(`已移除环境 ${e.name}`)
     },
   })
 }
 
-function onDocClick() {
-  if (menuFor.value) menuFor.value = null
+async function copyAddr(e) {
+  menuId.value = ''
+  await copyText(e.url || e.addr || '')
 }
 
-onMounted(() => document.addEventListener('click', onDocClick))
-onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
+function openExternal(e) {
+  menuId.value = ''
+  window.open(e.url, '_blank', 'noopener')
+}
+
+onMounted(() => window.addEventListener('click', onWindowClick))
+onBeforeUnmount(() => window.removeEventListener('click', onWindowClick))
 </script>
 
 <template>
-  <section class="page" :class="{ active: state.page === 'envs' }" id="page-envs">
+  <div class="page active">
     <div class="page-head">
       <div class="page-head-text">
         <h1>环境</h1>
-        <p>每台主机上的一个 t3code 实例，对应一个独立子域名。主机端常驻托管 t3code，断线后自动重连。</p>
+        <p>每个环境对应一个子域名和主机上的一个 t3code 实例。托管模式由 agent 启动和守护进程，附着模式接入已有实例。</p>
       </div>
       <div class="page-head-actions">
-        <button class="btn btn-primary" type="button" @click="openModal({ kind: 'addhost' })">
-          <svg class="ic"><use href="#i-plus" /></svg>添加主机
+        <button class="btn btn-primary" type="button" @click="openModal({ kind: 'addenv' })">
+          <svg class="ic"><use href="#i-plus" /></svg>添加环境
         </button>
       </div>
     </div>
 
-    <section class="card">
+    <div class="card">
       <div class="toolbar">
         <div class="search-box">
           <svg class="ic"><use href="#i-search" /></svg>
-          <input v-model="query" type="text" placeholder="搜索环境、主机或域名" aria-label="搜索环境" />
+          <input v-model="query" type="text" placeholder="搜索环境、主机或地址…" autocomplete="off" spellcheck="false" />
         </div>
-        <div class="seg" role="group" aria-label="按状态筛选">
+        <div class="seg">
           <button class="seg-btn" :class="{ active: filter === 'all' }" type="button" @click="filter = 'all'">
-            全部<em>{{ state.envs.length }}</em>
+            全部<em>{{ counts.all }}</em>
           </button>
           <button class="seg-btn" :class="{ active: filter === 'online' }" type="button" @click="filter = 'online'">
-            在线<em>{{ onlineCount }}</em>
+            运行中<em>{{ counts.online }}</em>
           </button>
           <button class="seg-btn" :class="{ active: filter === 'offline' }" type="button" @click="filter = 'offline'">
-            离线<em>{{ offlineCount }}</em>
+            未运行<em>{{ counts.offline }}</em>
           </button>
         </div>
       </div>
-      <div class="table-wrap">
+
+      <div v-if="filtered.length" class="table-wrap">
         <table class="data">
           <thead>
-            <tr><th>环境</th><th>访问地址</th><th>状态</th><th class="num">设备</th><th>最近活动</th><th class="right">操作</th></tr>
+            <tr>
+              <th>环境</th>
+              <th>主机</th>
+              <th>状态</th>
+              <th class="num">设备</th>
+              <th class="right">操作</th>
+            </tr>
           </thead>
           <tbody>
-            <tr v-for="env in rows" :key="env.name" :data-env="env.name">
+            <tr v-for="e in filtered" :key="e.id">
               <td>
-                <div class="cell-main">
-                  <span class="cell-icon"><svg class="ic"><use href="#i-server" /></svg></span>
-                  <span class="cell-text"><strong>{{ env.name }}</strong><small>{{ env.host }}</small></span>
+                <div class="cell-text">
+                  <strong>{{ e.name }}</strong>
+                  <small>
+                    {{ e.url || e.addr || '未配置访问域名' }}
+                    <template v-if="state.user?.role === 'admin' && e.ownerName"> · {{ e.ownerName }}</template>
+                  </small>
+                  <small>{{ e.mode === 'managed' ? '托管' : '附着' }}<template v-if="e.port"> · 端口 {{ e.port }}</template></small>
                 </div>
               </td>
-              <td><code class="addr">{{ env.addr }}</code></td>
               <td>
-                <span v-if="env.online" class="badge ok"><i class="dot ok"></i>在线</span>
-                <span v-else class="badge warn"><i class="dot warn"></i>离线</span>
+                <div class="cell-stack">
+                  <span>{{ e.hostName || '—' }}</span>
+                  <small class="dim">{{ e.hostOnline ? '在线' : '离线' }}</small>
+                </div>
               </td>
-              <td class="num">{{ env.devices }}</td>
-              <td class="dim">{{ env.last }}</td>
+              <td>
+                <span class="badge" :class="statusOf(e).cls">
+                  <span class="dot" :class="statusOf(e).cls"></span>{{ statusOf(e).text }}
+                </span>
+                <div v-if="e.lastError" class="field-error" style="margin-top: 4px; max-width: 260px; white-space: normal">
+                  {{ e.lastError }}
+                </div>
+              </td>
+              <td class="num">{{ e.deviceCount }}</td>
               <td class="right">
-                <button class="btn btn-sm" type="button" :aria-label="`配对 ${env.name}`" @click="openModal({ kind: 'pair', env })">
-                  <svg class="ic"><use href="#i-qr" /></svg>配对
-                </button>
-                <div class="row-menu-wrap">
+                <div class="row-actions">
                   <button
-                    class="icon-btn icon-btn-sm"
+                    class="btn btn-sm btn-primary"
                     type="button"
-                    :aria-label="`${env.name} 的更多操作`"
-                    :aria-expanded="menuFor === env.name"
-                    @click.stop="toggleMenu(env.name)"
+                    :disabled="!e.online"
+                    :title="e.online ? '生成一次性配对二维码' : '环境当前不可用'"
+                    @click="openPair(e)"
                   >
-                    <svg class="ic"><use href="#i-more" /></svg>
+                    <svg class="ic"><use href="#i-qr" /></svg>配对
                   </button>
-                  <div v-if="menuFor === env.name" class="row-menu" role="menu" @click.stop>
-                    <button role="menuitem" type="button" @click="copyAddr(env)">复制访问地址</button>
-                    <button role="menuitem" class="danger" type="button" @click="askRemove(env)">移除环境</button>
-                  </div>
+                  <button
+                    class="btn btn-sm"
+                    type="button"
+                    :disabled="!e.hostOnline || busyId === e.id"
+                    :title="e.hostOnline ? (e.desiredRunning ? '停止这个环境' : '启动这个环境') : '主机离线'"
+                    @click="toggleRun(e)"
+                  >
+                    {{ e.desiredRunning ? '停止' : '启动' }}
+                  </button>
+                  <span class="row-menu-wrap" @click.stop>
+                    <button class="icon-btn icon-btn-sm" type="button" aria-label="更多操作" @click="toggleMenu(e.id)">
+                      <svg class="ic"><use href="#i-more" /></svg>
+                    </button>
+                    <div v-if="menuId === e.id" class="row-menu">
+                      <button v-if="e.url" type="button" @click="copyAddr(e)">复制访问地址</button>
+                      <button v-if="e.url" type="button" @click="openExternal(e)">在新标签页打开</button>
+                      <button class="danger" type="button" @click="confirmRemove(e)">移除环境</button>
+                    </div>
+                  </span>
                 </div>
               </td>
-            </tr>
-            <tr v-if="!rows.length">
-              <td colspan="6" class="table-empty">没有匹配的环境。</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div class="table-foot">
-        <span>共 {{ state.envs.length }} 个环境 · {{ onlineCount }} 个在线</span>
-        <span>仅显示你名下的环境</span>
-      </div>
-    </section>
 
-    <div class="hint-grid">
-      <div class="hint">
-        <span class="hint-k">配对方式</span>
-        <span class="hint-v">每台设备各自扫码，一码一用，5 分钟内有效</span>
+      <div v-else-if="state.envs.length" class="table-empty">没有匹配的环境</div>
+      <div v-else class="table-empty">
+        <p>还没有环境。先添加一台主机并运行 agent，然后在这里创建第一个环境。</p>
+        <div style="margin-top: 12px; display: flex; gap: 8px; justify-content: center">
+          <button class="btn btn-sm" type="button" @click="openModal({ kind: 'addhost' })">添加主机</button>
+          <button class="btn btn-primary btn-sm" type="button" @click="openModal({ kind: 'addenv' })">
+            <svg class="ic"><use href="#i-plus" /></svg>添加环境
+          </button>
+        </div>
       </div>
-      <div class="hint">
-        <span class="hint-k">断线重连</span>
-        <span class="hint-v">主机端自动重连，t3code 与数据不受影响</span>
-      </div>
-      <div class="hint">
-        <span class="hint-k">数据位置</span>
-        <span class="hint-v">会话、工作区与 Git 仓库都留在主机本地</span>
+
+      <div class="table-foot">
+        <span>共 {{ counts.all }} 个环境，{{ counts.online }} 个运行中</span>
+        <span>单端口分流：<code>&lt;环境&gt;.{{ state.meta?.domain || '你的域名' }}</code></span>
       </div>
     </div>
-  </section>
+  </div>
 </template>

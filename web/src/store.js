@@ -1,96 +1,347 @@
 import { reactive } from 'vue'
 
-let nextId = 100
 let toastTimer = null
+let pollTimer = null
+let refreshing = false
+let resetting = false
+let modalSeq = 0
 
 export const state = reactive({
-  view: 'app',
+  view: 'loading', // loading | login | app
   page: 'overview',
+  user: null,
+  meta: null,
+  hosts: [],
+  envs: [],
+  devices: [],
+  users: [],
+  audit: [],
+  overview: null,
+  settings: null,
   palette: false,
   modal: null,
   toast: null,
-  envs: [
-    { name: 'box1', host: '书房 Mac mini · macOS', addr: 'box1.t3.example.com', online: true, devices: 2, last: '3 分钟前' },
-    { name: 'box2', host: '客厅小主机 · Ubuntu', addr: 'box2.t3.example.com', online: false, devices: 1, last: '18 分钟前' },
-    { name: 'nas-docker', host: 'DS920+ · Docker', addr: 'nas.t3.example.com', online: true, devices: 1, last: '5 天前' },
-  ],
-  devices: [
-    { id: 1, name: 'iPhone · Safari', icon: 'smartphone', env: 'box1', host: '书房 Mac mini', paired: '今天 14:02', last: '3 分钟前', expires: '1 月 30 日', left: '剩 30 天' },
-    { id: 2, name: 'MacBook Pro · Chrome', icon: 'laptop', env: 'box1', host: '书房 Mac mini', paired: '12 月 18 日', last: '2 小时前', expires: '1 月 17 日', left: '剩 18 天' },
-    { id: 3, name: 'iPad · Safari', icon: 'tablet', env: 'box1', host: '书房 Mac mini', paired: '12 月 27 日', last: '昨天', expires: '1 月 26 日', left: '剩 27 天' },
-    { id: 4, name: 'Pixel 9 · Chrome', icon: 'smartphone', env: 'nas-docker', host: 'DS920+ · Docker', paired: '12 月 3 日', last: '5 天前', expires: '1 月 2 日', left: '剩 3 天' },
-  ],
-  users: [
-    { id: 1, initial: '林', name: '林墨', email: 'lin.mo@example.com', role: 'admin', status: '正常', login: '刚刚', self: true },
-    { id: 2, initial: '周', name: '周屿', email: 'zhou.yu@example.com', role: 'member', status: '正常', login: '2 小时前' },
-    { id: 3, initial: '沈', name: '沈知', email: 'zhi.shen@example.com', role: 'member', status: '待首次登录', login: '从未登录' },
-  ],
-  audit: [
-    { time: '今天 14:02', actor: '林墨', event: '为 box1 签发配对码', ip: '192.168.1.24', result: 'ok' },
-    { time: '今天 12:40', actor: '系统', event: '证书自动续期 *.t3.example.com', ip: '127.0.0.1', result: 'ok' },
-    { time: '今天 09:15', actor: '林墨', event: '添加用户 zhi.shen@example.com', ip: '192.168.1.24', result: 'ok' },
-    { time: '昨天 21:08', actor: '周屿', event: '为 studio 签发配对码', ip: '10.8.0.12', result: 'ok' },
-    { time: '昨天 20:51', actor: '周屿', event: '登录控制台', ip: '10.8.0.12', result: 'ok' },
-    { time: '12 月 9 日', actor: '系统', event: 'ACME 验证失败，重试成功', ip: '127.0.0.1', result: 'retry' },
-  ],
+  loginError: '',
+  authBusy: false,
 })
+
+export class ApiError extends Error {
+  constructor(message, status) {
+    super(message)
+    this.status = status
+  }
+}
+
+export async function api(path, { method = 'GET', body } = {}) {
+  const opts = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } }
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json'
+    opts.body = JSON.stringify(body)
+  }
+  let res
+  try {
+    res = await fetch(path, opts)
+  } catch {
+    throw new ApiError('无法连接 Hub，请检查网络后重试', 0)
+  }
+  let data = null
+  const ct = res.headers.get('content-type') || ''
+  if (ct.includes('application/json')) {
+    data = await res.json().catch(() => null)
+  }
+  if (!res.ok) {
+    const msg = data?.error || `请求失败（${res.status}）`
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      forceLogin('登录已失效，请重新登录')
+    }
+    throw new ApiError(msg, res.status)
+  }
+  return data
+}
+
+function forceLogin(message) {
+  stopPolling()
+  state.user = null
+  state.meta = null
+  state.view = 'login'
+  state.loginError = message || ''
+  state.modal = null
+  state.palette = false
+}
 
 export function toast(text) {
   state.toast = { text, id: Date.now() }
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => {
     state.toast = null
-  }, 2400)
+  }, 2600)
 }
 
 export function goPage(page) {
   state.page = page
+  state.palette = false
 }
 
 export function openModal(payload) {
-  state.modal = payload
+  modalSeq += 1
+  state.modal = { id: modalSeq, ...payload }
 }
 
 export function closeModal() {
   state.modal = null
 }
 
-export function addUser({ name, email, role }) {
-  const user = {
-    id: ++nextId,
-    initial: name.trim().slice(0, 1) || '新',
-    name: name.trim(),
-    email: email.trim(),
-    role,
-    status: '待首次登录',
-    login: '从未登录',
-  }
-  state.users.push(user)
-  return user
+export function openConfirm(payload) {
+  openModal({ kind: 'confirm', ...payload })
 }
 
-export function removeDevice(id) {
-  const i = state.devices.findIndex((d) => d.id === id)
-  if (i >= 0) state.devices.splice(i, 1)
-}
-
-export function removeEnv(name) {
-  const i = state.envs.findIndex((e) => e.name === name)
-  if (i >= 0) state.envs.splice(i, 1)
-  for (let j = state.devices.length - 1; j >= 0; j -= 1) {
-    if (state.devices[j].env === name) state.devices.splice(j, 1)
+function applySettings(settings) {
+  state.settings = settings
+  if (!state.meta) return
+  state.meta = {
+    ...state.meta,
+    domain: settings.domain,
+    publicPort: settings.publicPort,
+    consoleUrl: settings.consoleUrl,
+    envExample: settings.envExample,
+    tlsMode: settings.tls?.mode || 'selfsigned',
+    hasDomain: !!settings.domain,
   }
 }
 
-export function toggleUserStatus(id) {
-  const user = state.users.find((u) => u.id === id)
-  if (!user || user.self) return
-  if (user.status === '已停用') {
-    user.status = '正常'
+export async function bootstrap() {
+  try {
+    const me = await api('/api/auth/me')
+    state.user = me.user
+    state.meta = me.meta
+    state.view = 'app'
+    state.loginError = ''
+    await refreshAll()
+    startPolling()
+  } catch (err) {
+    state.view = 'login'
+    state.loginError = err.status === 401 ? '' : err.message
+  }
+}
+
+export async function login(username, password) {
+  if (state.authBusy) return
+  state.authBusy = true
+  state.loginError = ''
+  try {
+    const res = await api('/api/auth/login', { method: 'POST', body: { username, password } })
+    state.user = res.user
+    state.meta = res.meta
+    state.view = 'app'
+    state.page = 'overview'
+    await refreshAll()
+    startPolling()
+  } catch (err) {
+    state.loginError = err.message
+  } finally {
+    state.authBusy = false
+  }
+}
+
+export async function logout() {
+  try {
+    await api('/api/auth/logout', { method: 'POST', body: {} })
+  } catch {
+    // The local session is cleared regardless.
+  }
+  forceLogin('')
+}
+
+export async function changePassword(currentPassword, newPassword) {
+  await api('/api/auth/password', { method: 'POST', body: { currentPassword, newPassword } })
+}
+
+export async function refreshAll() {
+  if (!state.user) return
+  const isAdmin = state.user.role === 'admin'
+  const requests = [
+    api('/api/hosts'),
+    api('/api/envs'),
+    api('/api/devices'),
+    api('/api/overview'),
+    api('/api/audit?limit=200'),
+  ]
+  if (isAdmin) requests.push(api('/api/users'), api('/api/settings'))
+  const results = await Promise.allSettled(requests)
+  if (results[0].status === 'fulfilled') state.hosts = results[0].value.hosts || []
+  if (results[1].status === 'fulfilled') state.envs = results[1].value.envs || []
+  if (results[2].status === 'fulfilled') state.devices = results[2].value.devices || []
+  if (results[3].status === 'fulfilled') state.overview = results[3].value.overview || null
+  if (results[4].status === 'fulfilled') state.audit = results[4].value.entries || []
+  if (isAdmin) {
+    if (results[5]?.status === 'fulfilled') state.users = results[5].value.users || []
+    if (results[6]?.status === 'fulfilled') applySettings(results[6].value.settings)
   } else {
-    user.status = '已停用'
+    state.users = []
+    state.settings = null
+    if (['users', 'domain', 'audit'].includes(state.page)) state.page = 'overview'
   }
 }
+
+async function refreshCore() {
+  if (refreshing || resetting || !state.user) return
+  refreshing = true
+  try {
+    const results = await Promise.allSettled([
+      api('/api/hosts'),
+      api('/api/envs'),
+      api('/api/devices'),
+      api('/api/overview'),
+    ])
+    if (!state.user) return
+    if (results[0].status === 'fulfilled') state.hosts = results[0].value.hosts || []
+    if (results[1].status === 'fulfilled') state.envs = results[1].value.envs || []
+    if (results[2].status === 'fulfilled') state.devices = results[2].value.devices || []
+    if (results[3].status === 'fulfilled') state.overview = results[3].value.overview || null
+  } finally {
+    refreshing = false
+  }
+}
+
+export function startPolling() {
+  if (pollTimer) return
+  pollTimer = setInterval(() => {
+    if (document.hidden || !state.user) return
+    if (state.modal && (state.modal.kind === 'pair' || state.modal.kind === 'confirm')) return
+    refreshCore()
+  }, 6000)
+}
+
+export function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+// ---------- Hosts ----------
+
+export async function createHost(name) {
+  const res = await api('/api/hosts', { method: 'POST', body: { name } })
+  state.hosts = [...state.hosts, res.host]
+  return res
+}
+
+export async function rotateHostToken(id) {
+  const res = await api(`/api/hosts/${id}/token`, { method: 'POST', body: {} })
+  await refreshCore()
+  return res
+}
+
+export async function deleteHost(id) {
+  await api(`/api/hosts/${id}`, { method: 'DELETE' })
+  await refreshAll()
+}
+
+// ---------- Environments ----------
+
+export async function createEnv(payload) {
+  const res = await api('/api/envs', { method: 'POST', body: payload })
+  await refreshCore()
+  return res.env
+}
+
+export async function setEnvDesired(id, desiredRunning) {
+  const res = await api(`/api/envs/${id}`, { method: 'PATCH', body: { desiredRunning } })
+  const idx = state.envs.findIndex((e) => e.id === id)
+  if (idx >= 0) state.envs[idx] = res.env
+  await refreshCore()
+  return res.env
+}
+
+export async function removeEnv(id) {
+  await api(`/api/envs/${id}`, { method: 'DELETE' })
+  await refreshAll()
+}
+
+export async function pairEnv(id, label) {
+  const res = await api(`/api/envs/${id}/pair`, { method: 'POST', body: { label: label || '', ttlSeconds: 300 } })
+  return res.pair
+}
+
+// ---------- Devices ----------
+
+export async function revokeDevice(envId, sessionId) {
+  await api(`/api/envs/${envId}/devices/${encodeURIComponent(sessionId)}/revoke`, { method: 'POST', body: {} })
+  state.devices = state.devices.filter((d) => !(d.envId === envId && d.id === sessionId))
+  await refreshCore()
+}
+
+// ---------- Users ----------
+
+export async function createUser(payload) {
+  const res = await api('/api/users', { method: 'POST', body: payload })
+  if (state.users) state.users = [...state.users, res.user]
+  return res.user
+}
+
+export async function updateUser(id, patch) {
+  const res = await api(`/api/users/${id}`, { method: 'PATCH', body: patch })
+  const idx = state.users.findIndex((u) => u.id === id)
+  if (idx >= 0) state.users[idx] = res.user
+  return res.user
+}
+
+export async function resetUserPassword(id, password) {
+  const res = await api(`/api/users/${id}/password`, { method: 'POST', body: { password: password || '' } })
+  return res.password
+}
+
+export async function deleteUser(id) {
+  await api(`/api/users/${id}`, { method: 'DELETE' })
+  state.users = state.users.filter((u) => u.id !== id)
+  await refreshAll()
+}
+
+export async function refreshAudit() {
+  const res = await api('/api/audit?limit=200')
+  state.audit = res.entries || []
+}
+
+// ---------- Settings / TLS ----------
+
+export async function saveDomain(domain, publicPort) {
+  const res = await api('/api/settings/domain', { method: 'PUT', body: { domain, publicPort: Number(publicPort) || 0 } })
+  applySettings(res.settings)
+  await refreshCore()
+  return res.settings
+}
+
+export async function saveACME(config) {
+  const res = await api('/api/settings/acme', { method: 'PUT', body: config })
+  applySettings(res.settings)
+  return res.settings
+}
+
+export async function regenerateSelfSigned() {
+  const res = await api('/api/settings/tls/self-signed', { method: 'POST', body: {} })
+  applySettings(res.settings)
+  return res.settings
+}
+
+export async function uploadCertificate(certPem, keyPem) {
+  const res = await api('/api/settings/tls/upload', { method: 'POST', body: { certPem, keyPem } })
+  applySettings(res.settings)
+  return res.settings
+}
+
+export async function issueCertificate() {
+  const res = await api('/api/settings/tls/issue', { method: 'POST', body: {} })
+  applySettings(res.settings)
+  return res.settings
+}
+
+export async function checkAccess() {
+  const res = await api('/api/settings/check', { method: 'POST', body: {} })
+  return res.check
+}
+
+// ---------- Helpers ----------
 
 export function genPassword() {
   const alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789'
@@ -100,19 +351,6 @@ export function genPassword() {
     globalThis.crypto.getRandomValues(bytes)
   } else {
     for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256)
-  }
-  for (const b of bytes) out += alphabet[b % alphabet.length]
-  return out
-}
-
-export function randomToken(length = 18) {
-  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
-  let out = ''
-  const bytes = new Uint8Array(length)
-  if (globalThis.crypto?.getRandomValues) {
-    globalThis.crypto.getRandomValues(bytes)
-  } else {
-    for (let i = 0; i < length; i += 1) bytes[i] = Math.floor(Math.random() * 256)
   }
   for (const b of bytes) out += alphabet[b % alphabet.length]
   return out
@@ -137,4 +375,59 @@ export async function copyText(text) {
     }
     document.body.removeChild(ta)
   }
+}
+
+export function fmtRelative(iso) {
+  if (!iso) return '—'
+  const t = new Date(iso).getTime()
+  if (!t) return '—'
+  const diff = Date.now() - t
+  if (diff < 0) return fmtDate(iso)
+  if (diff < 60e3) return '刚刚'
+  if (diff < 3600e3) return `${Math.floor(diff / 60e3)} 分钟前`
+  if (diff < 86400e3) return `${Math.floor(diff / 3600e3)} 小时前`
+  if (diff < 2 * 86400e3) return '昨天'
+  return fmtDate(iso)
+}
+
+export function fmtDate(iso) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`
+}
+
+export function fmtDateTime(iso) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+export function daysLeft(iso) {
+  if (!iso) return 0
+  const t = new Date(iso).getTime()
+  if (!t) return 0
+  return Math.max(0, Math.ceil((t - Date.now()) / 86400e3))
+}
+
+export function deviceIcon(device) {
+  const type = (device.deviceType || '').toLowerCase()
+  const ua = (device.userAgent || '').toLowerCase()
+  if (type === 'mobile' || /iphone|android.+mobile/.test(ua)) return 'smartphone'
+  if (type === 'tablet' || /ipad|tablet/.test(ua)) return 'tablet'
+  return 'laptop'
+}
+
+export function roleLabel(role) {
+  return role === 'admin' ? '管理员' : '成员'
+}
+
+// mark a batch operation so polling does not interleave with full refreshes
+export function beginFullRefresh() {
+  resetting = true
+}
+export function endFullRefresh() {
+  resetting = false
 }

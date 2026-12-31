@@ -1,82 +1,163 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { state, openModal, removeDevice, toast } from '../store.js'
+import {
+  daysLeft,
+  deviceIcon,
+  fmtDate,
+  fmtDateTime,
+  fmtRelative,
+  openConfirm,
+  revokeDevice,
+  state,
+  toast,
+} from '../store.js'
 
 const query = ref('')
+const filter = ref('all')
 
-const rows = computed(() => {
+function statusOf(d) {
+  if (d.stale) return { cls: 'warn', text: '主机离线' }
+  if (d.connected) return { cls: 'ok', text: '在线' }
+  return { cls: '', text: '离线' }
+}
+
+function subline(d) {
+  return [d.os, d.browser, d.ip].filter(Boolean).join(' · ')
+}
+
+const counts = computed(() => ({
+  all: state.devices.length,
+  online: state.devices.filter((d) => d.online).length,
+  expiring: state.devices.filter((d) => daysLeft(d.expiresAt) <= 7).length,
+}))
+
+const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
-  if (!q) return state.devices
-  return state.devices.filter((d) => `${d.name} ${d.env} ${d.host}`.toLowerCase().includes(q))
+  return state.devices.filter((d) => {
+    if (filter.value === 'online' && !d.online) return false
+    if (filter.value === 'expiring' && daysLeft(d.expiresAt) > 7) return false
+    if (!q) return true
+    return [d.label, d.envName, d.hostName, d.os, d.browser, d.ip, d.userAgent]
+      .filter(Boolean)
+      .some((v) => String(v).toLowerCase().includes(q))
+  })
 })
 
-function askRevoke(device) {
-  openModal({
-    kind: 'confirm',
-    title: '撤销设备会话',
-    message: `撤销后 ${device.name} 需要重新扫码配对才能访问 ${device.env}，不影响同一环境下的其他设备。`,
+function confirmRevoke(d) {
+  openConfirm({
+    title: `撤销设备 ${d.label}`,
+    message: `撤销后，这台设备需要重新扫码配对才能访问环境 ${d.envName}；其他设备不受影响。`,
     confirmText: '撤销会话',
     tone: 'danger',
-    onConfirm: () => {
-      removeDevice(device.id)
-      toast(`已撤销 ${device.name} 的会话`)
+    onConfirm: async () => {
+      await revokeDevice(d.envId, d.id)
+      toast(`已撤销设备 ${d.label}`)
     },
   })
 }
 </script>
 
 <template>
-  <section class="page" :class="{ active: state.page === 'devices' }" id="page-devices">
+  <div class="page active">
     <div class="page-head">
       <div class="page-head-text">
         <h1>设备</h1>
-        <p>每台设备在配对时获得一份独立会话，有效期 30 天。撤销只影响该设备，不影响同一环境下的其他设备。</p>
+        <p>每次扫码配对都会在 t3code 中生成一个设备会话，默认 30 天有效。可以逐台撤销，撤销后只影响该设备。</p>
+      </div>
+      <div class="page-head-actions">
+        <button class="btn" type="button" @click="state.palette = true">
+          <svg class="ic"><use href="#i-qr" /></svg>配对设备
+        </button>
       </div>
     </div>
 
-    <section class="card">
+    <div class="card">
       <div class="toolbar">
         <div class="search-box">
           <svg class="ic"><use href="#i-search" /></svg>
-          <input v-model="query" type="text" placeholder="搜索设备或所属环境" aria-label="搜索设备" />
+          <input v-model="query" type="text" placeholder="搜索设备、环境或 IP…" autocomplete="off" spellcheck="false" />
         </div>
-        <span class="toolbar-note"><svg class="ic"><use href="#i-clock" /></svg>会话默认有效期 30 天</span>
+        <div class="seg">
+          <button class="seg-btn" :class="{ active: filter === 'all' }" type="button" @click="filter = 'all'">
+            全部<em>{{ counts.all }}</em>
+          </button>
+          <button class="seg-btn" :class="{ active: filter === 'online' }" type="button" @click="filter = 'online'">
+            在线<em>{{ counts.online }}</em>
+          </button>
+          <button class="seg-btn" :class="{ active: filter === 'expiring' }" type="button" @click="filter = 'expiring'">
+            7 天内到期<em>{{ counts.expiring }}</em>
+          </button>
+        </div>
       </div>
-      <div class="table-wrap">
+
+      <div v-if="filtered.length" class="table-wrap">
         <table class="data">
           <thead>
-            <tr><th>设备</th><th>所属环境</th><th>配对时间</th><th>最近活跃</th><th>会话到期</th><th class="right">操作</th></tr>
+            <tr>
+              <th>设备</th>
+              <th>环境</th>
+              <th>主机</th>
+              <th>最近活跃</th>
+              <th>到期</th>
+              <th>状态</th>
+              <th class="right">操作</th>
+            </tr>
           </thead>
           <tbody>
-            <tr v-for="d in rows" :key="d.id">
+            <tr v-for="d in filtered" :key="d.envId + ':' + d.id">
               <td>
                 <div class="cell-main">
-                  <span class="cell-icon"><svg class="ic"><use :href="'#i-' + d.icon" /></svg></span>
-                  <span class="cell-text"><strong>{{ d.name }}</strong><small>会话由 t3code 签发</small></span>
+                  <span class="cell-icon"><svg class="ic"><use :href="'#i-' + deviceIcon(d)" /></svg></span>
+                  <div class="cell-text">
+                    <strong>{{ d.label }}</strong>
+                    <small :title="d.userAgent">{{ subline(d) || '未知设备' }}</small>
+                  </div>
                 </div>
               </td>
               <td>
-                <div class="cell-stack"><code class="addr">{{ d.env }}</code><small class="dim">{{ d.host }}</small></div>
+                <div class="cell-stack">
+                  <span>{{ d.envName }}</span>
+                </div>
               </td>
-              <td class="dim">{{ d.paired }}</td>
-              <td class="dim">{{ d.last }}</td>
+              <td>{{ d.hostName || '—' }}</td>
               <td>
-                <div class="cell-stack"><span class="num-plain">{{ d.expires }}</span><small class="dim">{{ d.left }}</small></div>
+                <div class="cell-stack">
+                  <span>{{ d.connected ? '当前在线' : fmtRelative(d.lastConnectedAt || d.issuedAt) }}</span>
+                  <small class="dim">配对于 {{ fmtDate(d.issuedAt) }}</small>
+                </div>
+              </td>
+              <td>
+                <div class="cell-stack">
+                  <span>{{ fmtDateTime(d.expiresAt) }}</span>
+                  <small>
+                    <span class="badge" :class="daysLeft(d.expiresAt) <= 7 ? 'warn' : ''" style="height: 19px; padding: 0 6px; font-size: 10.5px">
+                      剩余 {{ daysLeft(d.expiresAt) }} 天
+                    </span>
+                  </small>
+                </div>
+              </td>
+              <td>
+                <span class="badge" :class="statusOf(d).cls">
+                  <span class="dot" :class="statusOf(d).cls"></span>{{ statusOf(d).text }}
+                </span>
               </td>
               <td class="right">
-                <button class="btn btn-sm btn-quiet" type="button" @click="askRevoke(d)">撤销</button>
+                <button class="btn btn-sm btn-danger-quiet" type="button" @click="confirmRevoke(d)">撤销</button>
               </td>
-            </tr>
-            <tr v-if="!rows.length">
-              <td colspan="6" class="table-empty">没有匹配的设备。设备只会在扫码配对成功后出现在这里。</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div class="table-foot">
-        <span>共 {{ state.devices.length }} 台设备</span>
-        <span>显示你名下环境的设备</span>
+
+      <div v-else-if="state.devices.length" class="table-empty">没有匹配的设备</div>
+      <div v-else class="table-empty">
+        <p>还没有配对设备。选择一个在线环境生成配对二维码，然后用手机扫码即可。</p>
       </div>
-    </section>
-  </section>
+
+      <div class="table-foot">
+        <span>共 {{ counts.all }} 台设备，{{ counts.online }} 台在线</span>
+        <span>会话有效期 30 天 · 一码一用</span>
+      </div>
+    </div>
+  </div>
 </template>
