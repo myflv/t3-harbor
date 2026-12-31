@@ -45,7 +45,8 @@ RUN apt-get update \
  && groupadd --system --gid 10001 t3harbor \
  && useradd --system --uid 10001 --gid t3harbor --home-dir /data --create-home --shell /usr/sbin/nologin t3harbor \
  && chmod 0700 /data
-ENV HOME=/data
+ENV HOME=/data \
+    T3HARBOR_DATA_DIR=/data
 WORKDIR /data
 VOLUME ["/data"]
 
@@ -57,4 +58,3 @@ COPY --from=build /out/t3harbor /usr/local/bin/t3harbor
 USER t3harbor
 EXPOSE 18443
 ENTRYPOINT ["t3harbor"]
-CMD ["--addr", ":18443", "--data-dir", "/data"]

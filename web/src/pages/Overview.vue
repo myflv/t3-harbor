@@ -175,7 +175,7 @@ function openPair(e) {
             <div>
               <span>访问域名</span>
               <strong>{{ state.meta?.domain || '未配置' }}</strong>
-              <small>{{ state.meta?.hasDomain ? '环境使用其子域名访问' : '配置域名后才能对外访问环境' }}</small>
+              <small>{{ state.meta?.hasDomain ? '环境使用其子域名访问' : '通过环境变量 T3HARBOR_DOMAIN 配置域名' }}</small>
             </div>
             <div>
               <span>环境地址示例</span>
@@ -186,14 +186,9 @@ function openPair(e) {
           <button class="btn btn-block" type="button" @click="state.palette = true">
             <svg class="ic"><use href="#i-search" /></svg>打开命令面板
           </button>
-          <div v-if="isAdmin" style="margin: 10px 18px 0">
-            <button class="btn btn-sm btn-block" type="button" @click="goPage('domain')">
-              <svg class="ic"><use href="#i-globe" /></svg>域名管理
-            </button>
-          </div>
           <div v-if="selfSigned && isAdmin" class="note-inline" style="margin: 12px 18px 0">
             <svg class="ic"><use href="#i-shield" /></svg>
-            <span>当前为自签证书。浏览器会提示不受信任，建议上传或申请受信任证书。</span>
+            <span>当前为自签证书。浏览器会提示不受信任；配置环境变量 T3HARBOR_DNS_AK / T3HARBOR_DNS_SK 并重启后会自动申请 ACME 证书。</span>
           </div>
         </div>
 

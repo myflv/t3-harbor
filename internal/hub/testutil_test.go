@@ -32,15 +32,15 @@ type testHub struct {
 	ts  *httptest.Server
 }
 
-func newTestHub(t *testing.T, mutate func(*Config)) *testHub {
+// newBareTestHub starts a fresh server without any accounts, as in production
+// before the first-run setup wizard is completed.
+func newBareTestHub(t *testing.T, mutate func(*Config)) *testHub {
 	t.Helper()
 	cfg := Config{
 		Addr:              "127.0.0.1:18443",
 		DataDir:           t.TempDir(),
 		Domain:            testDomain,
 		PublicPort:        18443,
-		AdminUsername:     testAdminUser,
-		AdminPassword:     testAdminPass,
 		DisableBackground: true,
 		Log:               log.New(io.Discard, "", 0),
 	}
@@ -57,6 +57,34 @@ func newTestHub(t *testing.T, mutate func(*Config)) *testHub {
 		_ = srv.Close()
 	})
 	return &testHub{t: t, srv: srv, ts: ts}
+}
+
+// newTestHub starts a server with a pre-created admin account for tests that
+// focus on everything after initialization.
+func newTestHub(t *testing.T, mutate func(*Config)) *testHub {
+	t.Helper()
+	h := newBareTestHub(t, mutate)
+	h.seedAdmin()
+	return h
+}
+
+func (h *testHub) seedAdmin() {
+	h.t.Helper()
+	hash, err := HashPassword(testAdminPass)
+	if err != nil {
+		h.t.Fatalf("hash admin password: %v", err)
+	}
+	u := &User{
+		ID:           newID("usr"),
+		Username:     testAdminUser,
+		Name:         "管理员",
+		PasswordHash: hash,
+		Role:         RoleAdmin,
+		CreatedAt:    nowUTC(),
+	}
+	if err := h.srv.Store().CreateUser(u); err != nil {
+		h.t.Fatalf("seed admin: %v", err)
+	}
 }
 
 func (h *testHub) newClient() *http.Client {

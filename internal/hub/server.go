@@ -24,19 +24,22 @@ import (
 // override it with -ldflags "-X github.com/myflv/t3-harbor/internal/hub.Version=vX.Y.Z".
 var Version = "0.3.0"
 
-// Config configures a hub Server.
+// Config configures a hub Server. In production it is built from T3HARBOR_*
+// environment variables (see ConfigFromEnv); the admin account is always
+// created through the first-run setup wizard.
 type Config struct {
-	// Addr is the listen address (used to derive the default public port).
+	// Addr is the listen address (usually ":<port>").
 	Addr string
 	// DataDir holds harbor.db, TLS material and any local state.
 	DataDir string
-	// Domain / PublicPort optionally seed the domain settings on first boot.
-	Domain     string
+	// Domain is the public base domain, e.g. t3.example.com.
+	Domain string
+	// Scheme is the public URL scheme: "https" (default) or "http".
+	Scheme string
+	// PublicPort is the port used in generated URLs; defaults to Addr's port.
 	PublicPort int
-	// Bootstrap admin account created when the users table is empty.
-	AdminUsername string
-	AdminPassword string
-	AdminName     string
+	// ACME configures automatic DNS-01 certificate issuance at startup.
+	ACME ACMEConfig
 	// SyncInterval controls how often online agents are polled for env status.
 	SyncInterval time.Duration
 	Log          *log.Logger
@@ -93,11 +96,23 @@ func NewServer(cfg Config, assets fs.FS) (*Server, error) {
 	if cfg.SyncInterval <= 0 {
 		cfg.SyncInterval = 5 * time.Second
 	}
-	if cfg.AdminUsername == "" {
-		cfg.AdminUsername = "admin"
+	domain, err := normalizeDomain(cfg.Domain)
+	if err != nil {
+		return nil, fmt.Errorf("invalid domain: %w", err)
 	}
-	if cfg.AdminName == "" {
-		cfg.AdminName = "管理员"
+	cfg.Domain = domain
+	cfg.Scheme = strings.ToLower(strings.TrimSpace(cfg.Scheme))
+	if cfg.Scheme == "" {
+		cfg.Scheme = "https"
+	}
+	if cfg.Scheme != "https" && cfg.Scheme != "http" {
+		return nil, errors.New("scheme must be http or https")
+	}
+	if cfg.PublicPort < 0 || cfg.PublicPort > 65535 {
+		return nil, errors.New("public port must be between 1 and 65535")
+	}
+	if err := normalizeACMEConfig(&cfg.ACME); err != nil {
+		return nil, err
 	}
 	if cfg.Log == nil {
 		cfg.Log = log.New(os.Stderr, "", log.LstdFlags)
@@ -134,14 +149,6 @@ func NewServer(cfg Config, assets fs.FS) (*Server, error) {
 	}
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 
-	if err := s.seedSettings(); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if err := s.bootstrapAdmin(); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
 	s.tunnels = newTunnelManager(store, s.logf)
 	s.tunnels.onConnect = func(hostID string) {
 		ctx, cancel := context.WithTimeout(s.bgCtx, 40*time.Second)
@@ -193,8 +200,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) Store() *Store { return s.store }
 
 // SetupRequired reports whether the instance still has no accounts and must
-// be initialized through the first-run wizard (or an explicit --admin-password
-// bootstrap on a later start).
+// be initialized through the first-run setup wizard.
 func (s *Server) SetupRequired() bool {
 	n, err := s.store.CountUsers()
 	return err == nil && n == 0
@@ -205,63 +211,6 @@ func (s *Server) CertManager() *CertManager { return s.certs }
 
 func (s *Server) logf(format string, args ...any) {
 	s.log.Printf(format, args...)
-}
-
-func (s *Server) seedSettings() error {
-	if _, ok, err := s.store.GetSetting("domain"); err != nil {
-		return err
-	} else if !ok {
-		ds := DomainSettings{}
-		if s.cfg.Domain != "" {
-			d, err := normalizeDomain(s.cfg.Domain)
-			if err != nil {
-				return fmt.Errorf("invalid --domain: %w", err)
-			}
-			ds.Domain = d
-		}
-		if s.cfg.PublicPort > 0 {
-			ds.PublicPort = s.cfg.PublicPort
-		}
-		if err := s.saveDomainSettings(ds); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Server) bootstrapAdmin() error {
-	n, err := s.store.CountUsers()
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		return nil
-	}
-	// Without an explicit password the instance starts uninitialized and the
-	// console shows the first-run wizard to create the admin account.
-	if s.cfg.AdminPassword == "" {
-		return nil
-	}
-	if err := validatePassword(s.cfg.AdminPassword); err != nil {
-		return fmt.Errorf("invalid --admin-password: %w", err)
-	}
-	hash, err := HashPassword(s.cfg.AdminPassword)
-	if err != nil {
-		return err
-	}
-	username := strings.ToLower(strings.TrimSpace(s.cfg.AdminUsername))
-	if !usernameRE.MatchString(username) {
-		return fmt.Errorf("invalid --admin-user %q", username)
-	}
-	u := &User{
-		ID:           newID("usr"),
-		Username:     username,
-		Name:         s.cfg.AdminName,
-		PasswordHash: hash,
-		Role:         RoleAdmin,
-		CreatedAt:    nowUTC(),
-	}
-	return s.store.CreateUser(u)
 }
 
 func generatePassword(n int) string {
@@ -280,34 +229,22 @@ func generatePassword(n int) string {
 // ---------- Settings helpers ----------
 
 func (s *Server) domainSettings() DomainSettings {
-	var ds DomainSettings
-	raw, ok, err := s.store.GetSetting("domain")
-	if err == nil && ok {
-		_ = jsonUnmarshal(raw, &ds)
+	scheme := s.cfg.Scheme
+	if scheme != "http" {
+		scheme = "https"
 	}
-	if ds.PublicPort == 0 {
-		ds.PublicPort = parsePortFromAddr(s.cfg.Addr)
-	}
-	if ds.Scheme != "http" {
-		ds.Scheme = "https"
-	}
-	return ds
-}
-
-func (s *Server) saveDomainSettings(ds DomainSettings) error {
-	return s.store.SetSetting("domain", mustJSON(ds))
+	return DomainSettings{Domain: s.cfg.Domain, PublicPort: s.publicPort(), Scheme: scheme}
 }
 
 // publicPort returns the effective public port for generated URLs.
 func (s *Server) publicPort() int {
-	ds := s.domainSettings()
-	if ds.PublicPort > 0 {
-		return ds.PublicPort
+	if s.cfg.PublicPort > 0 {
+		return s.cfg.PublicPort
 	}
 	if p := parsePortFromAddr(s.cfg.Addr); p > 0 {
 		return p
 	}
-	return 18443
+	return DefaultPort
 }
 
 func hostWithPort(host string, port int) string {

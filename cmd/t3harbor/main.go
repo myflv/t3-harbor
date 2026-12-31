@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -21,16 +20,7 @@ import (
 )
 
 func main() {
-	var (
-		addr          = flag.String("addr", ":18443", "TLS listen address")
-		dataDir       = flag.String("data-dir", "./data", "directory for the database and TLS state")
-		domain        = flag.String("domain", "", "public base domain, e.g. t3.example.com (can also be set in the console)")
-		publicPort    = flag.Int("public-port", 0, "public port used in generated URLs (defaults to the listen port)")
-		adminUser     = flag.String("admin-user", "admin", "bootstrap admin login name (first start only)")
-		adminPassword = flag.String("admin-password", os.Getenv("T3HARBOR_ADMIN_PASSWORD"), "bootstrap admin password (first start only; random if empty)")
-		adminName     = flag.String("admin-name", "管理员", "bootstrap admin display name (first start only)")
-		showVersion   = flag.Bool("version", false, "print version and exit")
-	)
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
 	if *showVersion {
@@ -39,28 +29,34 @@ func main() {
 	}
 
 	logger := log.New(os.Stderr, "t3harbor: ", log.LstdFlags|log.Lmsgprefix)
-	server, err := hub.NewServer(hub.Config{
-		Addr:          *addr,
-		DataDir:       *dataDir,
-		Domain:        *domain,
-		PublicPort:    *publicPort,
-		AdminUsername: *adminUser,
-		AdminPassword: *adminPassword,
-		AdminName:     *adminName,
-		Log:           logger,
-	}, web.Assets())
+	cfg, err := hub.ConfigFromEnv(os.Getenv)
+	if err != nil {
+		logger.Fatalf("config: %v", err)
+	}
+	cfg.Log = logger
+
+	server, err := hub.NewServer(cfg, web.Assets())
 	if err != nil {
 		logger.Fatalf("start: %v", err)
 	}
 	defer func() { _ = server.Close() }()
 
 	if server.SetupRequired() {
-		fmt.Fprintf(os.Stderr, "\n  T3 Harbor 尚未初始化：请打开控制台完成初始化向导，创建管理员账号。\n  （也可以在下次启动时传入 --admin-password 直接初始化。）\n\n")
+		fmt.Fprintf(os.Stderr, "\n  T3 Harbor 尚未初始化：请打开控制台完成初始化向导，创建管理员账号。\n\n")
 	}
 
-	ln, err := net.Listen("tcp", *addr)
+	// Request the HTTPS certificate before serving when a domain and DNS
+	// credentials are configured. On failure the self-signed fallback stays
+	// active and the server still starts.
+	certCtx, cancelCert := context.WithTimeout(context.Background(), 3*time.Minute)
+	if err := server.EnsureCertificate(certCtx); err != nil {
+		logger.Printf("certificate: %v (continuing with self-signed certificate)", err)
+	}
+	cancelCert()
+
+	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
-		logger.Fatalf("listen %s: %v", *addr, err)
+		logger.Fatalf("listen %s: %v", cfg.Addr, err)
 	}
 	// Serve HTTPS and plain HTTP on the same port (chosen per connection).
 	serveLn := server.WrapListener(ln)
@@ -75,18 +71,8 @@ func main() {
 	defer stop()
 
 	go func() {
-		port := *addr
-		if _, p, err := net.SplitHostPort(*addr); err == nil {
-			port = p
-		} else if strings.HasPrefix(port, ":") {
-			port = port[1:]
-		}
-		logger.Printf("%s listening on %s (HTTPS/HTTP, data: %s)", hub.Version, *addr, *dataDir)
-		if *domain != "" {
-			logger.Printf("console: https://connect.%s:%s", *domain, port)
-		} else {
-			logger.Printf("console: https://localhost:%s (configure a domain in the console to expose environments)", port)
-		}
+		logger.Printf("%s listening on %s (data: %s)", hub.Version, cfg.Addr, cfg.DataDir)
+		logConsoleURL(logger, cfg.Scheme, cfg.Domain, cfg.PublicPort)
 		if err := httpSrv.Serve(serveLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Printf("serve: %v", err)
 			stop()
@@ -99,4 +85,23 @@ func main() {
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		logger.Printf("shutdown: %v", err)
 	}
+}
+
+func logConsoleURL(logger *log.Logger, scheme, domain string, port int) {
+	if scheme == "" {
+		scheme = "https"
+	}
+	host := "localhost"
+	if domain != "" {
+		host = "connect." + domain
+	}
+	addr := host
+	if port > 0 && port != 443 {
+		addr = fmt.Sprintf("%s:%d", host, port)
+	}
+	if domain == "" {
+		logger.Printf("console: %s://%s (set T3HARBOR_DOMAIN to expose environments)", scheme, addr)
+		return
+	}
+	logger.Printf("console: %s://%s", scheme, addr)
 }

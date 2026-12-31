@@ -3,17 +3,22 @@ services:
     image: ghcr.io/myflv/t3-harbor:latest
     container_name: t3harbor
     restart: unless-stopped
-    # 直接使用宿主机网络：监听端口、对外端口与 DNS/ACME 回调都按宿主机地址工作
+    # 直接使用宿主机网络：监听端口与对外访问端口一致
     network_mode: host
     environment:
-      # 可选：不填则首次打开控制台进入初始化向导创建管理员
-      T3HARBOR_ADMIN_PASSWORD: ${T3HARBOR_ADMIN_PASSWORD:-}
-    command:
-      # 例如 T3HARBOR_PORT=7443 → https://connect.<域名>:7443（HTTP 模式同理）
-      - --addr=:${T3HARBOR_PORT:-18443}
-      - --data-dir=/data
-      - --domain=${T3HARBOR_DOMAIN:-}
+      T3HARBOR_DOMAIN: ${T3HARBOR_DOMAIN:-}
+      T3HARBOR_PORT: ${T3HARBOR_PORT:-18443}
+      T3HARBOR_SCHEME: ${T3HARBOR_SCHEME:-https}
+      T3HARBOR_DNS_PROVIDER: ${T3HARBOR_DNS_PROVIDER:-}
+      T3HARBOR_DNS_AK: ${T3HARBOR_DNS_AK:-}
+      T3HARBOR_DNS_SK: ${T3HARBOR_DNS_SK:-}
+      T3HARBOR_DNS_TOKEN: ${T3HARBOR_DNS_TOKEN:-}
+      T3HARBOR_DNS_HOOK: ${T3HARBOR_DNS_HOOK:-}
+      T3HARBOR_ACME_EMAIL: ${T3HARBOR_ACME_EMAIL:-}
+      T3HARBOR_ACME_DIRECTORY_URL: ${T3HARBOR_ACME_DIRECTORY_URL:-}
+      T3HARBOR_ROUTE53_REGION: ${T3HARBOR_ROUTE53_REGION:-}
+      T3HARBOR_HUAWEI_PROJECT_ID: ${T3HARBOR_HUAWEI_PROJECT_ID:-}
     volumes:
-      # 宿主机目录需要允许容器内 uid 10001 写入：
+      # 宿主机目录需允许容器内 uid 10001 写入：
       #   mkdir -p data && sudo chown -R 10001:10001 data
-      - ${T3HARBOR_DATA:-./data}:/data
+      - ./data:/data

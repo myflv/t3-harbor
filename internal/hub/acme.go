@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -19,24 +20,47 @@ import (
 
 const defaultACMEDirectory = "https://acme-v02.api.letsencrypt.org/directory"
 
-// loadACMEConfig returns the stored ACME configuration with defaults.
-func (s *Server) loadACMEConfig() ACMEConfig {
-	cfg := ACMEConfig{AutoRenew: true, DirectoryURL: defaultACMEDirectory, Route53Region: "us-east-1"}
-	if raw, ok, err := s.store.GetSetting("acme"); err == nil && ok {
-		_ = jsonUnmarshal(raw, &cfg)
+// normalizeACMEConfig trims and validates environment-provided ACME/DNS
+// settings. Missing credentials are allowed here; issuance reports them.
+func normalizeACMEConfig(c *ACMEConfig) error {
+	c.Provider = strings.ToLower(strings.TrimSpace(c.Provider))
+	c.Email = strings.TrimSpace(c.Email)
+	c.DirectoryURL = strings.TrimSpace(c.DirectoryURL)
+	if c.DirectoryURL == "" {
+		c.DirectoryURL = defaultACMEDirectory
 	}
-	if cfg.DirectoryURL == "" {
-		cfg.DirectoryURL = defaultACMEDirectory
+	u, err := url.Parse(c.DirectoryURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return errors.New("ACME Directory URL 不合法")
 	}
-	if cfg.Route53Region == "" {
-		cfg.Route53Region = "us-east-1"
+	if c.Email != "" && (!strings.Contains(c.Email, "@") || strings.ContainsAny(c.Email, " \t\r\n")) {
+		return errors.New("ACME 邮箱格式不正确")
 	}
-	return cfg
+	c.Route53Region = strings.TrimSpace(c.Route53Region)
+	if c.Route53Region == "" {
+		c.Route53Region = "us-east-1"
+	}
+	c.HuaweiProjectID = strings.TrimSpace(c.HuaweiProjectID)
+	c.TencentSecretID = strings.TrimSpace(c.TencentSecretID)
+	c.TencentSecretKey = strings.TrimSpace(c.TencentSecretKey)
+	c.CloudflareToken = strings.TrimSpace(c.CloudflareToken)
+	c.AliyunAccessKeyID = strings.TrimSpace(c.AliyunAccessKeyID)
+	c.AliyunAccessKeySecret = strings.TrimSpace(c.AliyunAccessKeySecret)
+	c.HuaweiAccessKey = strings.TrimSpace(c.HuaweiAccessKey)
+	c.HuaweiSecretKey = strings.TrimSpace(c.HuaweiSecretKey)
+	c.Route53AccessKey = strings.TrimSpace(c.Route53AccessKey)
+	c.Route53SecretKey = strings.TrimSpace(c.Route53SecretKey)
+	c.HookCommand = strings.TrimSpace(c.HookCommand)
+	switch c.Provider {
+	case "", "tencentcloud", "cloudflare", "aliyun", "huawei", "route53", "hook":
+	default:
+		return fmt.Errorf("不支持的 DNS 服务商 %q", c.Provider)
+	}
+	return nil
 }
 
-func (s *Server) saveACMEConfig(cfg ACMEConfig) error {
-	return s.store.SetSetting("acme", mustJSON(cfg))
-}
+// loadACMEConfig returns the environment-backed ACME configuration.
+func (s *Server) loadACMEConfig() ACMEConfig { return s.cfg.ACME }
 
 func (s *Server) acmeAccountKey() (*ecdsa.PrivateKey, error) {
 	if raw, ok, err := s.store.GetSetting("acme_account_key"); err == nil && ok {
@@ -105,7 +129,11 @@ func (s *Server) issueCertificate(ctx context.Context) error {
 		HTTPClient:   s.httpClient,
 		DirectoryURL: cfg.DirectoryURL,
 	}
-	if _, err := client.Register(ctx, &acme.Account{Contact: []string{"mailto:" + cfg.Email}}, acme.AcceptTOS); err != nil && !orderAccountExists(err) {
+	account := &acme.Account{}
+	if cfg.Email != "" {
+		account.Contact = []string{"mailto:" + cfg.Email}
+	}
+	if _, err := client.Register(ctx, account, acme.AcceptTOS); err != nil && !orderAccountExists(err) {
 		return fmt.Errorf("注册 ACME 账户失败：%w", err)
 	}
 
@@ -223,38 +251,76 @@ func newCSR(domains []string) ([]byte, string, error) {
 	return der, keyPEM, nil
 }
 
-// maybeAutoRenew renews an ACME certificate that expires within 30 days.
+// EnsureCertificate obtains an ACME certificate before the server starts when
+// HTTPS is enabled, a domain is configured and DNS credentials are supplied.
+// It is a no-op when ACME is not configured or the active ACME certificate is
+// valid for more than 30 days. On failure the caller keeps the self-signed
+// certificate and the background loop retries later.
+func (s *Server) EnsureCertificate(ctx context.Context) error {
+	ds := s.domainSettings()
+	if ds.Scheme != "https" || ds.Domain == "" {
+		return nil
+	}
+	cfg := s.loadACMEConfig()
+	if strings.TrimSpace(cfg.Provider) == "" {
+		return nil
+	}
+	if err := cfg.ready(); err != nil {
+		return err
+	}
+	state := s.certs.State()
+	if state.Mode == "acme" && s.certs.coversDomain() && time.Until(state.NotAfter) > 30*24*time.Hour {
+		return nil
+	}
+	s.logf("acme: requesting certificate for %s and *.%s via %s", ds.Domain, ds.Domain, cfg.Provider)
+	if err := s.issueCertificate(ctx); err != nil {
+		s.certs.setLastError(truncate(err.Error(), 300))
+		s.audit(nil, nil, "申请 ACME 证书失败", ds.Domain, err.Error(), "fail")
+		return err
+	}
+	s.audit(nil, nil, "申请 ACME 证书", ds.Domain, "DNS-01 · "+cfg.Provider, "ok")
+	return nil
+}
+
+// maybeAutoRenew renews an ACME certificate that expires within 30 days and
+// retries startup issuance that failed while keeping the self-signed fallback.
 // It is safe to call from any instance; a mutex prevents overlapping runs.
 func (s *Server) maybeAutoRenew() {
 	s.renewMu.Lock()
 	defer s.renewMu.Unlock()
 
+	ds := s.domainSettings()
+	if ds.Scheme != "https" || ds.Domain == "" {
+		return
+	}
 	cfg := s.loadACMEConfig()
-	if !cfg.AutoRenew {
-		return
-	}
-	state := s.certs.State()
-	if state.Mode != "acme" || state.NotAfter.IsZero() {
-		return
-	}
-	if time.Until(state.NotAfter) > 30*24*time.Hour {
-		return
-	}
-	if ds := s.domainSettings(); ds.Domain == "" {
+	if strings.TrimSpace(cfg.Provider) == "" || !cfg.AutoRenew {
 		return
 	}
 	if err := cfg.ready(); err != nil {
-		s.logf("acme auto-renew skipped: %v", err)
+		s.logf("acme skipped: %v", err)
 		return
 	}
-	s.logf("acme: certificate expires %s, renewing", state.NotAfter.Format(time.RFC3339))
+	state := s.certs.State()
+	if state.Mode == "acme" && s.certs.coversDomain() && time.Until(state.NotAfter) > 30*24*time.Hour {
+		return
+	}
+	action := "申请 ACME 证书"
+	if state.Mode == "acme" {
+		action = "证书自动续期"
+	}
+	if state.Mode == "acme" && !state.NotAfter.IsZero() {
+		s.logf("acme: certificate expires %s, renewing", state.NotAfter.Format(time.RFC3339))
+	} else {
+		s.logf("acme: retrying certificate issuance for %s", ds.Domain)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if err := s.issueCertificate(ctx); err != nil {
-		s.logf("acme auto-renew failed: %v", err)
+		s.logf("acme %s failed: %v", action, err)
 		s.certs.setLastError(truncate(err.Error(), 300))
-		s.audit(nil, nil, "证书自动续期失败", s.domainSettings().Domain, err.Error(), "fail")
+		s.audit(nil, nil, action+"失败", ds.Domain, err.Error(), "fail")
 		return
 	}
-	s.audit(nil, nil, "证书自动续期", s.domainSettings().Domain, "ACME DNS-01", "ok")
+	s.audit(nil, nil, action, ds.Domain, "DNS-01", "ok")
 }

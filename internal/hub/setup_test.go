@@ -7,11 +7,11 @@ import (
 )
 
 func TestFirstRunSetupWizard(t *testing.T) {
-	h := newTestHub(t, func(c *Config) { c.AdminPassword = "" })
+	h := newBareTestHub(t, nil)
 	anon := h.newClient()
 
 	if !h.srv.SetupRequired() {
-		t.Fatal("fresh hub without --admin-password should require setup")
+		t.Fatal("fresh hub should require setup")
 	}
 	r := h.get(anon, "/api/setup")
 	if r.Status != http.StatusOK || r.JSON["required"] != true {
@@ -58,8 +58,8 @@ func TestFirstRunSetupWizard(t *testing.T) {
 		t.Fatalf("me after setup = %d %s", me.Status, me.Body)
 	}
 	// Admin APIs work immediately.
-	if r := h.get(admin, "/api/settings"); r.Status != http.StatusOK {
-		t.Fatalf("settings after setup = %d %s", r.Status, r.Body)
+	if r := h.get(admin, "/api/users"); r.Status != http.StatusOK {
+		t.Fatalf("users after setup = %d %s", r.Status, r.Body)
 	}
 
 	// Setup is closed once an account exists.
@@ -82,19 +82,4 @@ func TestFirstRunSetupWizard(t *testing.T) {
 	if !strings.Contains(string(audit.Body), "初始化管理员账号") {
 		t.Fatalf("audit missing setup entry: %s", audit.Body)
 	}
-}
-
-func TestExplicitAdminPasswordSkipsSetup(t *testing.T) {
-	h := newTestHub(t, nil)
-	if h.srv.SetupRequired() {
-		t.Fatal("hub with --admin-password should already be initialized")
-	}
-	r := h.get(h.newClient(), "/api/setup")
-	if r.Status != http.StatusOK || r.JSON["required"] != false {
-		t.Fatalf("setup status = %d %s", r.Status, r.Body)
-	}
-	if r := h.post(h.newClient(), "/api/setup", map[string]any{"username": "root", "password": "root-pass-1234"}); r.Status != http.StatusConflict {
-		t.Fatalf("setup on initialized hub = %d %s", r.Status, r.Body)
-	}
-	h.requireLogin(h.newClient(), testAdminUser, testAdminPass)
 }

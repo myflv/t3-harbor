@@ -63,9 +63,6 @@ func (s *Server) registerAPIRoutes() {
 	m.HandleFunc("/api/devices", s.requireAuth(s.handleDevices))
 	m.HandleFunc("/api/overview", s.requireAuth(s.handleOverview))
 	m.HandleFunc("/api/audit", s.requireAuth(s.handleAudit))
-
-	m.HandleFunc("/api/settings", s.requireAdmin(s.handleSettings))
-	m.HandleFunc("/api/settings/", s.requireAdmin(s.handleSettingsAction))
 }
 
 func methodNotAllowed(w http.ResponseWriter) {

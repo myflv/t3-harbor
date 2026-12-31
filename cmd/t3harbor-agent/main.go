@@ -16,8 +16,8 @@ import (
 
 func main() {
 	var (
-		hubURL   = flag.String("hub", os.Getenv("T3HARBOR_HUB"), "hub URL, e.g. https://connect.example.com:18443")
-		token    = flag.String("token", os.Getenv("T3HARBOR_TOKEN"), "host access token (t3h_...)")
+		hubURL   = flag.String("hub", "", "hub URL, e.g. https://connect.example.com:18443")
+		token    = flag.String("token", "", "host access token (t3h_...)")
 		dataDir  = flag.String("data-dir", "", "agent state directory (default ~/.t3harbor)")
 		t3Path   = flag.String("t3", "t3", "path to the t3 CLI executable")
 		insecure = flag.Bool("insecure", false, "skip TLS verification of the hub (self-signed certificates)")

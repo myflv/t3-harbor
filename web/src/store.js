@@ -17,7 +17,6 @@ export const state = reactive({
   users: [],
   audit: [],
   overview: null,
-  settings: null,
   palette: false,
   modal: null,
   toast: null,
@@ -95,21 +94,6 @@ export function closeModal() {
 
 export function openConfirm(payload) {
   openModal({ kind: 'confirm', ...payload })
-}
-
-function applySettings(settings) {
-  state.settings = settings
-  if (!state.meta) return
-  state.meta = {
-    ...state.meta,
-    domain: settings.domain,
-    publicPort: settings.publicPort,
-    scheme: settings.scheme || 'https',
-    consoleUrl: settings.consoleUrl,
-    envExample: settings.envExample,
-    tlsMode: settings.tls?.mode || 'selfsigned',
-    hasDomain: !!settings.domain,
-  }
 }
 
 export async function bootstrap() {
@@ -203,7 +187,7 @@ export async function refreshAll() {
     api('/api/overview'),
     api('/api/audit?limit=200'),
   ]
-  if (isAdmin) requests.push(api('/api/users'), api('/api/settings'))
+  if (isAdmin) requests.push(api('/api/users'))
   const results = await Promise.allSettled(requests)
   if (results[0].status === 'fulfilled') state.hosts = results[0].value.hosts || []
   if (results[1].status === 'fulfilled') state.envs = results[1].value.envs || []
@@ -212,11 +196,9 @@ export async function refreshAll() {
   if (results[4].status === 'fulfilled') state.audit = results[4].value.entries || []
   if (isAdmin) {
     if (results[5]?.status === 'fulfilled') state.users = results[5].value.users || []
-    if (results[6]?.status === 'fulfilled') applySettings(results[6].value.settings)
   } else {
     state.users = []
-    state.settings = null
-    if (['users', 'domain', 'audit'].includes(state.page)) state.page = 'overview'
+    if (['users', 'audit'].includes(state.page)) state.page = 'overview'
   }
 }
 
@@ -338,53 +320,6 @@ export async function deleteUser(id) {
 export async function refreshAudit() {
   const res = await api('/api/audit?limit=200')
   state.audit = res.entries || []
-}
-
-// ---------- Settings / TLS ----------
-
-export async function saveDomain(domain, publicPort, ipv4 = '', ipv6 = '', scheme = 'https') {
-  const res = await api('/api/settings/domain', {
-    method: 'PUT',
-    body: { domain, publicPort: Number(publicPort) || 0, scheme: scheme || 'https', ipv4: ipv4 || '', ipv6: ipv6 || '' },
-  })
-  applySettings(res.settings)
-  await refreshCore()
-  return res.settings
-}
-
-export async function applyDNSRecords() {
-  const res = await api('/api/settings/dns/apply', { method: 'POST', body: {} })
-  if (res.settings) applySettings(res.settings)
-  return res
-}
-
-export async function saveACME(config) {
-  const res = await api('/api/settings/acme', { method: 'PUT', body: config })
-  applySettings(res.settings)
-  return res.settings
-}
-
-export async function regenerateSelfSigned() {
-  const res = await api('/api/settings/tls/self-signed', { method: 'POST', body: {} })
-  applySettings(res.settings)
-  return res.settings
-}
-
-export async function uploadCertificate(certPem, keyPem) {
-  const res = await api('/api/settings/tls/upload', { method: 'POST', body: { certPem, keyPem } })
-  applySettings(res.settings)
-  return res.settings
-}
-
-export async function issueCertificate() {
-  const res = await api('/api/settings/tls/issue', { method: 'POST', body: {} })
-  applySettings(res.settings)
-  return res.settings
-}
-
-export async function checkAccess() {
-  const res = await api('/api/settings/check', { method: 'POST', body: {} })
-  return res.check
 }
 
 // ---------- Helpers ----------

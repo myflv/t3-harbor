@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"math/big"
 	"net"
-	"strings"
 	"sync"
 	"time"
 
@@ -100,28 +99,6 @@ func (cm *CertManager) State() TLSState {
 	return cm.state
 }
 
-// View returns the API-safe certificate summary.
-func (cm *CertManager) View() TLSView {
-	cm.mu.RLock()
-	defer cm.mu.RUnlock()
-	v := TLSView{
-		Mode:      cm.state.Mode,
-		Domains:   append([]string(nil), cm.state.Domains...),
-		Issuer:    cm.state.Issuer,
-		NotBefore: cm.state.NotBefore,
-		NotAfter:  cm.state.NotAfter,
-		UpdatedAt: cm.state.UpdatedAt,
-		LastError: cm.state.LastError,
-	}
-	if !cm.state.NotAfter.IsZero() {
-		v.DaysLeft = int(time.Until(cm.state.NotAfter).Hours() / 24)
-		if v.DaysLeft < 0 {
-			v.DaysLeft = 0
-		}
-	}
-	return v
-}
-
 // desiredDomains lists the names the hub's certificate should cover.
 func (cm *CertManager) desiredDomains() []string {
 	ds := cm.s.domainSettings()
@@ -198,28 +175,6 @@ func (cm *CertManager) RegenerateSelfSigned() error {
 	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
 	return cm.activate("selfsigned", certPEM, keyPEM, "")
-}
-
-// Upload validates and activates an uploaded certificate chain and key.
-func (cm *CertManager) Upload(certPEM, keyPEM string) error {
-	cert, leaf, err := parseCertificate(certPEM, keyPEM)
-	if err != nil {
-		return fmt.Errorf("证书或私钥无效：%v", err)
-	}
-	if !leaf.NotAfter.After(time.Now()) {
-		return errors.New("证书已过期")
-	}
-	ds := cm.s.domainSettings()
-	if ds.Domain != "" {
-		if err := leaf.VerifyHostname("connect." + ds.Domain); err != nil {
-			return fmt.Errorf("证书不包含 connect.%s：%v", ds.Domain, err)
-		}
-		if err := leaf.VerifyHostname("probe." + ds.Domain); err != nil {
-			return fmt.Errorf("证书需要覆盖 *.%s（泛域名），才能用于环境子域名：%v", ds.Domain, err)
-		}
-	}
-	_ = cert
-	return cm.activate("custom", strings.TrimSpace(certPEM)+"\n", strings.TrimSpace(keyPEM)+"\n", "")
 }
 
 // ActivateACME activates a certificate obtained via ACME DNS-01.
@@ -322,18 +277,12 @@ func (s *Server) startBackground() {
 		defer renewTicker.Stop()
 		defer houseTicker.Stop()
 
-		// First renewal check shortly after boot.
-		bootRenew := time.NewTimer(15 * time.Second)
-		defer bootRenew.Stop()
-
 		for {
 			select {
 			case <-s.bgCtx.Done():
 				return
 			case <-syncTicker.C:
 				s.syncOnlineHosts()
-			case <-bootRenew.C:
-				s.maybeAutoRenew()
 			case <-renewTicker.C:
 				s.maybeAutoRenew()
 			case <-houseTicker.C:

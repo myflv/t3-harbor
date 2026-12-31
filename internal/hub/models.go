@@ -111,104 +111,34 @@ type AuditEntry struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// DomainSettings controls public addressing and the server addresses that
-// the managed DNS records should point at.
+// DomainSettings controls public addressing derived from the server config.
 type DomainSettings struct {
 	Domain     string `json:"domain"`
 	PublicPort int    `json:"publicPort"`
 	// Scheme is the public URL scheme: "https" (default) or "http".
 	Scheme string `json:"scheme,omitempty"`
-	IPv4   string `json:"ipv4,omitempty"`
-	IPv6   string `json:"ipv6,omitempty"`
 }
 
-// ACMEConfig holds DNS-01 issuance settings. Secret fields are stored in the
-// settings table and never returned by the API.
+// ACMEConfig holds DNS-01 issuance settings, configured from environment
+// variables on startup.
 type ACMEConfig struct {
-	Provider     string `json:"provider"`
-	Email        string `json:"email"`
-	DirectoryURL string `json:"directoryUrl"`
-	AutoRenew    bool   `json:"autoRenew"`
+	Provider     string
+	Email        string
+	DirectoryURL string
+	AutoRenew    bool
 
-	TencentSecretID       string `json:"tencentSecretId,omitempty"`
-	TencentSecretKey      string `json:"tencentSecretKey,omitempty"`
-	CloudflareToken       string `json:"cloudflareToken,omitempty"`
-	AliyunAccessKeyID     string `json:"aliyunAccessKeyId,omitempty"`
-	AliyunAccessKeySecret string `json:"aliyunAccessKeySecret,omitempty"`
-	HuaweiAccessKey       string `json:"huaweiAccessKey,omitempty"`
-	HuaweiSecretKey       string `json:"huaweiSecretKey,omitempty"`
-	HuaweiProjectID       string `json:"huaweiProjectId,omitempty"`
-	Route53AccessKey      string `json:"route53AccessKey,omitempty"`
-	Route53SecretKey      string `json:"route53SecretKey,omitempty"`
-	Route53Region         string `json:"route53Region,omitempty"`
-	HookCommand           string `json:"hookCommand,omitempty"`
-}
-
-// SecretField names used to mask stored credentials in API responses.
-var acmeSecretFields = []string{
-	"tencentSecretId", "tencentSecretKey", "cloudflareToken",
-	"aliyunAccessKeyId", "aliyunAccessKeySecret",
-	"huaweiAccessKey", "huaweiSecretKey",
-	"route53AccessKey", "route53SecretKey",
-	"hookCommand",
-}
-
-// MergeSecrets copies non-empty secret fields from src into dst. Empty fields
-// in an update mean "keep the stored value". A field set to the sentinel
-// "clear" removes it.
-func (c *ACMEConfig) MergeSecrets(src ACMEConfig) {
-	merge := func(dst *string, v string) {
-		switch v {
-		case "":
-			// keep existing
-		case "__clear__":
-			*dst = ""
-		default:
-			*dst = v
-		}
-	}
-	merge(&c.TencentSecretID, src.TencentSecretID)
-	merge(&c.TencentSecretKey, src.TencentSecretKey)
-	merge(&c.CloudflareToken, src.CloudflareToken)
-	merge(&c.AliyunAccessKeyID, src.AliyunAccessKeyID)
-	merge(&c.AliyunAccessKeySecret, src.AliyunAccessKeySecret)
-	merge(&c.HuaweiAccessKey, src.HuaweiAccessKey)
-	merge(&c.HuaweiSecretKey, src.HuaweiSecretKey)
-	merge(&c.Route53AccessKey, src.Route53AccessKey)
-	merge(&c.Route53SecretKey, src.Route53SecretKey)
-	merge(&c.HookCommand, src.HookCommand)
-}
-
-// SecretsConfigured returns which secret fields currently hold a value.
-func (c ACMEConfig) SecretsConfigured() map[string]bool {
-	m := map[string]bool{}
-	m["tencentSecretId"] = c.TencentSecretID != ""
-	m["tencentSecretKey"] = c.TencentSecretKey != ""
-	m["cloudflareToken"] = c.CloudflareToken != ""
-	m["aliyunAccessKeyId"] = c.AliyunAccessKeyID != ""
-	m["aliyunAccessKeySecret"] = c.AliyunAccessKeySecret != ""
-	m["huaweiAccessKey"] = c.HuaweiAccessKey != ""
-	m["huaweiSecretKey"] = c.HuaweiSecretKey != ""
-	m["route53AccessKey"] = c.Route53AccessKey != ""
-	m["route53SecretKey"] = c.Route53SecretKey != ""
-	m["hookCommand"] = c.HookCommand != ""
-	return m
-}
-
-// Redacted returns a copy with secrets cleared for API responses.
-func (c ACMEConfig) Redacted() ACMEConfig {
-	out := c
-	out.TencentSecretID = ""
-	out.TencentSecretKey = ""
-	out.CloudflareToken = ""
-	out.AliyunAccessKeyID = ""
-	out.AliyunAccessKeySecret = ""
-	out.HuaweiAccessKey = ""
-	out.HuaweiSecretKey = ""
-	out.Route53AccessKey = ""
-	out.Route53SecretKey = ""
-	out.HookCommand = ""
-	return out
+	TencentSecretID       string
+	TencentSecretKey      string
+	CloudflareToken       string
+	AliyunAccessKeyID     string
+	AliyunAccessKeySecret string
+	HuaweiAccessKey       string
+	HuaweiSecretKey       string
+	HuaweiProjectID       string
+	Route53AccessKey      string
+	Route53SecretKey      string
+	Route53Region         string
+	HookCommand           string
 }
 
 // TLSState is the active certificate stored in settings.
@@ -222,52 +152,6 @@ type TLSState struct {
 	NotAfter  time.Time `json:"notAfter"`
 	UpdatedAt time.Time `json:"updatedAt"`
 	LastError string    `json:"lastError,omitempty"`
-}
-
-// TLSView is the API-safe certificate summary.
-type TLSView struct {
-	Mode      string    `json:"mode"`
-	Domains   []string  `json:"domains"`
-	Issuer    string    `json:"issuer"`
-	NotBefore time.Time `json:"notBefore"`
-	NotAfter  time.Time `json:"notAfter"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	DaysLeft  int       `json:"daysLeft"`
-	LastError string    `json:"lastError,omitempty"`
-}
-
-// SettingsView is returned by GET /api/settings.
-type SettingsView struct {
-	Domain     string          `json:"domain"`
-	Scheme     string          `json:"scheme"`
-	PublicPort int             `json:"publicPort"`
-	IPv4       string          `json:"ipv4,omitempty"`
-	IPv6       string          `json:"ipv6,omitempty"`
-	ConsoleURL string          `json:"consoleUrl"`
-	EnvExample string          `json:"envExample"`
-	Port       int             `json:"port"`
-	TLS        TLSView         `json:"tls"`
-	ACME       ACMEConfig      `json:"acme"`
-	ACMEHas    map[string]bool `json:"acmeConfigured"`
-}
-
-// DNSRecordResult is the outcome of one managed DNS record write.
-type DNSRecordResult struct {
-	FQDN  string `json:"fqdn"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
-}
-
-// DNSRecordCheck describes one expected address record and whether it resolves
-// to the configured value.
-type DNSRecordCheck struct {
-	FQDN     string   `json:"fqdn"`
-	Type     string   `json:"type"`
-	Value    string   `json:"value"`
-	Resolved []string `json:"resolved,omitempty"`
-	OK       bool     `json:"ok"`
 }
 
 // DeviceView is one paired device (t3code session) joined with its env/host.
@@ -372,14 +256,9 @@ func (c ACMEConfig) providerReady() error {
 }
 
 // ready reports whether the configuration can issue an ACME certificate.
+// The ACME account email is optional.
 func (c ACMEConfig) ready() error {
-	if err := c.providerReady(); err != nil {
-		return err
-	}
-	if strings.TrimSpace(c.Email) == "" {
-		return &acmeConfigError{missing: "ACME 账户邮箱"}
-	}
-	return nil
+	return c.providerReady()
 }
 
 type acmeConfigError struct{ missing string }

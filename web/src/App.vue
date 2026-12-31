@@ -13,7 +13,6 @@ import Overview from './pages/Overview.vue'
 import Envs from './pages/Envs.vue'
 import Devices from './pages/Devices.vue'
 import Users from './pages/Users.vue'
-import Domain from './pages/Domain.vue'
 import Audit from './pages/Audit.vue'
 import {
   bootstrap,
@@ -26,16 +25,15 @@ import {
   submitSetup,
 } from './store.js'
 
-const pages = { overview: Overview, envs: Envs, devices: Devices, users: Users, domain: Domain, audit: Audit }
+const pages = { overview: Overview, envs: Envs, devices: Devices, users: Users, audit: Audit }
 const pageMeta = {
   overview: { title: '概览' },
   envs: { title: '环境' },
   devices: { title: '设备' },
   users: { title: '用户' },
-  domain: { title: '域名管理' },
   audit: { title: '审计日志' },
 }
-const adminPages = ['users', 'domain', 'audit']
+const adminPages = ['users', 'audit']
 const modalComponents = {
   confirm: ConfirmModal,
   secret: SecretModal,
@@ -176,7 +174,7 @@ onBeforeUnmount(() => {
         <span class="brand-word">T3 Harbor</span>
       </div>
       <h1 class="login-title">初始化控制台</h1>
-      <p class="login-lead">首次启动，请创建管理员账号。完成后进入控制台，在「域名管理」中配置访问域名、DNS 解析与 HTTPS 证书。</p>
+      <p class="login-lead">首次启动，请创建管理员账号。域名、端口与 DNS 凭据通过部署时的环境变量配置，配置后启动会自动申请 HTTPS 证书。</p>
 
       <form novalidate @submit.prevent="doSetup">
         <div class="form-grid">
@@ -314,9 +312,6 @@ onBeforeUnmount(() => {
           <button class="nav-item" :class="{ active: effectivePage === 'users' }" type="button" @click="goPage('users')">
             <svg class="ic"><use href="#i-users" /></svg><span class="nav-text">用户</span>
             <span class="nav-badge">{{ state.users.length }}</span>
-          </button>
-          <button class="nav-item" :class="{ active: effectivePage === 'domain' }" type="button" @click="goPage('domain')">
-            <svg class="ic"><use href="#i-globe" /></svg><span class="nav-text">域名管理</span>
           </button>
           <button class="nav-item" :class="{ active: effectivePage === 'audit' }" type="button" @click="goPage('audit')">
             <svg class="ic"><use href="#i-list" /></svg><span class="nav-text">审计日志</span>

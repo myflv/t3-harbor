@@ -246,13 +246,11 @@ func TestUserManagementAndTenancy(t *testing.T) {
 	// Alice (member) can manage hosts/environments but not admin-only APIs.
 	aliceClient := h.newClient()
 	h.requireLogin(aliceClient, "alice", "alice-pass-1")
-	for _, path := range []string{"/api/users", "/api/settings"} {
-		if r := h.get(aliceClient, path); r.Status != http.StatusForbidden {
-			t.Fatalf("member GET %s status = %d body=%s", path, r.Status, r.Body)
-		}
+	if r := h.get(aliceClient, "/api/users"); r.Status != http.StatusForbidden {
+		t.Fatalf("member GET /api/users status = %d body=%s", r.Status, r.Body)
 	}
-	if r := h.put(aliceClient, "/api/settings/domain", map[string]any{"domain": "evil.test"}); r.Status != http.StatusForbidden {
-		t.Fatalf("member domain update status = %d", r.Status)
+	if r := h.post(aliceClient, "/api/users", map[string]any{"username": "evil", "password": "evil-pass-123"}); r.Status != http.StatusForbidden {
+		t.Fatalf("member create user status = %d body=%s", r.Status, r.Body)
 	}
 
 	hostResp := h.post(aliceClient, "/api/hosts", map[string]any{"name": "Alice Laptop"})
