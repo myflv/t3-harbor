@@ -23,6 +23,7 @@ import {
   logout as apiLogout,
   openModal,
   state,
+  submitSetup,
 } from './store.js'
 
 const pages = { overview: Overview, envs: Envs, devices: Devices, users: Users, domain: Domain, audit: Audit }
@@ -31,7 +32,7 @@ const pageMeta = {
   envs: { title: '环境' },
   devices: { title: '设备' },
   users: { title: '用户' },
-  domain: { title: '域名与 HTTPS' },
+  domain: { title: '域名管理' },
   audit: { title: '审计日志' },
 }
 const adminPages = ['users', 'domain', 'audit']
@@ -51,6 +52,10 @@ const paletteKey = isMac ? '⌘K' : 'Ctrl K'
 const username = ref('')
 const password = ref('')
 const userMenu = ref(false)
+const setupName = ref('')
+const setupUsername = ref('admin')
+const setupPassword = ref('')
+const setupConfirm = ref('')
 
 const isAdmin = computed(() => state.user?.role === 'admin')
 const effectivePage = computed(() => {
@@ -78,6 +83,23 @@ watch(
     if (role && role !== 'admin' && adminPages.includes(state.page)) state.page = 'overview'
   },
 )
+
+function doSetup() {
+  const login = setupUsername.value.trim().toLowerCase()
+  if (!/^[a-z0-9][a-z0-9._-]{2,31}$/.test(login)) {
+    state.setupError = '登录名只能包含小写字母、数字、点、下划线或连字符，长度 3-32 个字符，且以字母或数字开头'
+    return
+  }
+  if (setupPassword.value.length < 8) {
+    state.setupError = '密码至少需要 8 位'
+    return
+  }
+  if (setupPassword.value !== setupConfirm.value) {
+    state.setupError = '两次输入的密码不一致'
+    return
+  }
+  submitSetup({ name: setupName.value.trim(), username: login, password: setupPassword.value })
+}
 
 function submitLogin() {
   if (!username.value.trim() || !password.value) {
@@ -143,6 +165,78 @@ onBeforeUnmount(() => {
       </div>
       <p class="login-lead">正在连接 Hub，加载控制台…</p>
       <div class="boot-bar"><span></span></div>
+    </div>
+  </div>
+
+  <!-- 首次启动初始化向导 -->
+  <div v-else-if="state.view === 'setup'" class="login-screen show">
+    <div class="login-panel">
+      <div class="login-brand">
+        <span class="brand-mark">T3</span>
+        <span class="brand-word">T3 Harbor</span>
+      </div>
+      <h1 class="login-title">初始化控制台</h1>
+      <p class="login-lead">首次启动，请创建管理员账号。完成后进入控制台，在「域名管理」中配置访问域名、DNS 解析与 HTTPS 证书。</p>
+
+      <form novalidate @submit.prevent="doSetup">
+        <div class="form-grid">
+          <label class="field" style="margin-top: 0">
+            <span class="field-label">管理员姓名</span>
+            <input
+              v-model="setupName"
+              class="input"
+              type="text"
+              name="setup-name"
+              maxlength="40"
+              autocomplete="off"
+              placeholder="管理员"
+            />
+          </label>
+          <label class="field" style="margin-top: 0">
+            <span class="field-label">登录名</span>
+            <input
+              v-model="setupUsername"
+              class="input"
+              type="text"
+              name="setup-username"
+              autocomplete="username"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="admin"
+            />
+          </label>
+        </div>
+        <label class="field">
+          <span class="field-label">密码</span>
+          <input
+            v-model="setupPassword"
+            class="input"
+            type="password"
+            name="setup-password"
+            autocomplete="new-password"
+            placeholder="至少 8 位"
+          />
+        </label>
+        <label class="field">
+          <span class="field-label">确认密码</span>
+          <input
+            v-model="setupConfirm"
+            class="input"
+            type="password"
+            name="setup-confirm"
+            autocomplete="new-password"
+            placeholder="再次输入密码"
+          />
+        </label>
+        <div v-if="state.setupError" class="alert-error" role="alert" data-testid="setup-error">{{ state.setupError }}</div>
+        <button class="btn btn-primary btn-lg btn-block" type="submit" :disabled="state.setupBusy">
+          {{ state.setupBusy ? '创建中…' : '创建管理员并进入控制台' }}
+        </button>
+      </form>
+
+      <div class="login-foot">
+        <span class="status-dot ok"></span>首次启动初始化<span style="margin-left: auto">仅初始化一次</span>
+      </div>
     </div>
   </div>
 
@@ -222,7 +316,7 @@ onBeforeUnmount(() => {
             <span class="nav-badge">{{ state.users.length }}</span>
           </button>
           <button class="nav-item" :class="{ active: effectivePage === 'domain' }" type="button" @click="goPage('domain')">
-            <svg class="ic"><use href="#i-globe" /></svg><span class="nav-text">域名与 HTTPS</span>
+            <svg class="ic"><use href="#i-globe" /></svg><span class="nav-text">域名管理</span>
           </button>
           <button class="nav-item" :class="{ active: effectivePage === 'audit' }" type="button" @click="goPage('audit')">
             <svg class="ic"><use href="#i-list" /></svg><span class="nav-text">审计日志</span>

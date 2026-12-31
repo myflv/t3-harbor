@@ -28,6 +28,13 @@ type DNSProvider interface {
 	Cleanup(ctx context.Context, fqdn, value string) error
 }
 
+// DNSRecordManager creates or updates an address record (A/AAAA) so the
+// console can maintain connect.<domain> and *.<domain> with the same cloud
+// account that is used for ACME DNS-01. All built-in providers implement it.
+type DNSRecordManager interface {
+	UpsertRecord(ctx context.Context, fqdn, rtype, value string, ttl int) error
+}
+
 func newDNSProvider(cfg ACMEConfig, client *http.Client) (DNSProvider, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
@@ -104,7 +111,7 @@ func splitZone(fqdn, zone string) (string, error) {
 
 type hookDNS struct{ command string }
 
-func (h *hookDNS) run(ctx context.Context, action, fqdn, value string) error {
+func (h *hookDNS) run(ctx context.Context, action, fqdn, value, rtype string) error {
 	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "sh", "-c", h.command)
@@ -112,6 +119,7 @@ func (h *hookDNS) run(ctx context.Context, action, fqdn, value string) error {
 		"T3HARBOR_DNS_ACTION="+action,
 		"T3HARBOR_DNS_FQDN="+fqdn,
 		"T3HARBOR_DNS_VALUE="+value,
+		"T3HARBOR_DNS_TYPE="+rtype,
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -121,11 +129,17 @@ func (h *hookDNS) run(ctx context.Context, action, fqdn, value string) error {
 }
 
 func (h *hookDNS) Present(ctx context.Context, fqdn, value string) error {
-	return h.run(ctx, "present", fqdn, value)
+	return h.run(ctx, "present", fqdn, value, "TXT")
 }
 
 func (h *hookDNS) Cleanup(ctx context.Context, fqdn, value string) error {
-	return h.run(ctx, "cleanup", fqdn, value)
+	return h.run(ctx, "cleanup", fqdn, value, "TXT")
+}
+
+// UpsertRecord calls the hook with action "upsert" and T3HARBOR_DNS_TYPE set
+// to the record type (A or AAAA).
+func (h *hookDNS) UpsertRecord(ctx context.Context, fqdn, rtype, value string, _ int) error {
+	return h.run(ctx, "upsert", fqdn, value, rtype)
 }
 
 // ---------- Tencent Cloud DNSPod (TC3-HMAC-SHA256) ----------
@@ -277,6 +291,52 @@ func (p *tencentDNS) Cleanup(ctx context.Context, fqdn, value string) error {
 	return nil
 }
 
+// UpsertRecord creates or updates the A/AAAA record for fqdn.
+func (p *tencentDNS) UpsertRecord(ctx context.Context, fqdn, rtype, value string, ttl int) error {
+	zone, err := p.findZone(ctx, fqdn)
+	if err != nil {
+		return err
+	}
+	sub, err := splitZone(fqdn, zone)
+	if err != nil {
+		return err
+	}
+	resp, err := p.call(ctx, "DescribeRecordList", map[string]any{
+		"Domain": zone, "Subdomain": sub, "RecordType": rtype, "Limit": 200,
+	})
+	if err != nil && !isTencentNotFound(err) {
+		return err
+	}
+	var list []struct {
+		RecordID int64  `json:"RecordId"`
+		Value    string `json:"Value"`
+	}
+	if err == nil {
+		_ = json.Unmarshal(resp["RecordList"], &list)
+	}
+	if len(list) == 0 {
+		_, err = p.call(ctx, "CreateRecord", map[string]any{
+			"Domain": zone, "SubDomain": sub, "RecordType": rtype, "RecordLine": "默认", "Value": value, "TTL": ttl,
+		})
+		return err
+	}
+	first := list[0]
+	if strings.TrimSpace(first.Value) != value {
+		if _, err := p.call(ctx, "ModifyRecord", map[string]any{
+			"Domain": zone, "RecordId": first.RecordID, "SubDomain": sub, "RecordType": rtype,
+			"RecordLine": "默认", "Value": value, "TTL": ttl,
+		}); err != nil {
+			return err
+		}
+	}
+	for _, extra := range list[1:] {
+		if _, err := p.call(ctx, "DeleteRecord", map[string]any{"Domain": zone, "RecordId": extra.RecordID}); err != nil && !isTencentNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
 // ---------- Cloudflare ----------
 
 type cloudflareDNS struct {
@@ -364,6 +424,37 @@ func (p *cloudflareDNS) Cleanup(ctx context.Context, fqdn, value string) error {
 			if _, err := p.call(ctx, http.MethodDelete, "/zones/"+zoneID+"/dns_records/"+rec.ID, nil); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// UpsertRecord creates or updates the A/AAAA record for fqdn.
+func (p *cloudflareDNS) UpsertRecord(ctx context.Context, fqdn, rtype, value string, ttl int) error {
+	zoneID, err := p.findZone(ctx, fqdn)
+	if err != nil {
+		return err
+	}
+	res, err := p.call(ctx, http.MethodGet, "/zones/"+zoneID+"/dns_records?type="+url.QueryEscape(rtype)+"&name="+url.QueryEscape(fqdn)+"&per_page=100", nil)
+	if err != nil {
+		return err
+	}
+	var records []struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+	}
+	_ = json.Unmarshal(res, &records)
+	body := map[string]any{"type": rtype, "name": fqdn, "content": value, "ttl": ttl, "proxied": false}
+	if len(records) == 0 {
+		_, err = p.call(ctx, http.MethodPost, "/zones/"+zoneID+"/dns_records", body)
+		return err
+	}
+	if _, err := p.call(ctx, http.MethodPut, "/zones/"+zoneID+"/dns_records/"+records[0].ID, body); err != nil {
+		return err
+	}
+	for _, extra := range records[1:] {
+		if _, err := p.call(ctx, http.MethodDelete, "/zones/"+zoneID+"/dns_records/"+extra.ID, nil); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -499,6 +590,56 @@ func (p *aliyunDNS) Cleanup(ctx context.Context, fqdn, value string) error {
 			if errors.As(err, &ae) && strings.Contains(ae.Code, "NotFound") {
 				continue
 			}
+			return err
+		}
+	}
+	return nil
+}
+
+// UpsertRecord creates or updates the A/AAAA record for fqdn.
+func (p *aliyunDNS) UpsertRecord(ctx context.Context, fqdn, rtype, value string, ttl int) error {
+	zone, err := p.findZone(ctx, fqdn)
+	if err != nil {
+		return err
+	}
+	sub, err := splitZone(fqdn, zone)
+	if err != nil {
+		return err
+	}
+	out, err := p.call(ctx, "DescribeDomainRecords", map[string]string{
+		"DomainName": zone, "RRKeyWord": sub, "TypeKeyWord": rtype, "PageSize": "500",
+	})
+	if err != nil {
+		return err
+	}
+	var ids []string
+	list, _ := out["DomainRecords"].(map[string]any)
+	records, _ := list["Record"].([]any)
+	for _, item := range records {
+		rec, _ := item.(map[string]any)
+		rr, _ := rec["RR"].(string)
+		typ, _ := rec["Type"].(string)
+		if !strings.EqualFold(rr, sub) || !strings.EqualFold(typ, rtype) {
+			continue
+		}
+		id, _ := rec["RecordId"].(string)
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		_, err = p.call(ctx, "AddDomainRecord", map[string]string{
+			"DomainName": zone, "RR": sub, "Type": rtype, "Value": value, "TTL": strconv.Itoa(ttl),
+		})
+		return err
+	}
+	if _, err := p.call(ctx, "UpdateDomainRecord", map[string]string{
+		"RecordId": ids[0], "RR": sub, "Type": rtype, "Value": value, "TTL": strconv.Itoa(ttl),
+	}); err != nil {
+		return err
+	}
+	for _, id := range ids[1:] {
+		if _, err := p.call(ctx, "DeleteDomainRecord", map[string]string{"RecordId": id}); err != nil {
 			return err
 		}
 	}
@@ -641,6 +782,60 @@ func (p *huaweiDNS) Cleanup(ctx context.Context, fqdn, value string) error {
 			if _, _, err := p.call(ctx, http.MethodDelete, "/v2/zones/"+zoneID+"/recordsets/"+rs.ID, nil, nil); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// UpsertRecord creates or updates the A/AAAA record set for fqdn.
+func (p *huaweiDNS) UpsertRecord(ctx context.Context, fqdn, rtype, value string, ttl int) error {
+	zoneID, err := p.findZone(ctx, fqdn)
+	if err != nil {
+		return err
+	}
+	q := url.Values{}
+	q.Set("name", fqdn+".")
+	q.Set("type", rtype)
+	status, data, err := p.call(ctx, http.MethodGet, "/v2/zones/"+zoneID+"/recordsets", q, nil)
+	if err != nil {
+		return err
+	}
+	if status >= 400 {
+		return fmt.Errorf("华为云 DNS HTTP %d: %s", status, truncate(string(data), 200))
+	}
+	var out struct {
+		Recordsets []struct {
+			ID string `json:"id"`
+		} `json:"recordsets"`
+	}
+	_ = json.Unmarshal(data, &out)
+	body, _ := json.Marshal(map[string]any{
+		"name": fqdn + ".", "type": rtype, "ttl": ttl, "records": []string{value},
+	})
+	if len(out.Recordsets) == 0 {
+		status, data, err := p.call(ctx, http.MethodPost, "/v2/zones/"+zoneID+"/recordsets", nil, body)
+		if err != nil {
+			return err
+		}
+		if status >= 400 {
+			return fmt.Errorf("华为云 DNS HTTP %d: %s", status, truncate(string(data), 200))
+		}
+		return nil
+	}
+	status, data, err = p.call(ctx, http.MethodPut, "/v2/zones/"+zoneID+"/recordsets/"+out.Recordsets[0].ID, nil, body)
+	if err != nil {
+		return err
+	}
+	if status >= 400 {
+		return fmt.Errorf("华为云 DNS HTTP %d: %s", status, truncate(string(data), 200))
+	}
+	for _, extra := range out.Recordsets[1:] {
+		st, d, err := p.call(ctx, http.MethodDelete, "/v2/zones/"+zoneID+"/recordsets/"+extra.ID, nil, nil)
+		if err != nil {
+			return err
+		}
+		if st >= 400 {
+			return fmt.Errorf("华为云 DNS HTTP %d: %s", st, truncate(string(d), 200))
 		}
 	}
 	return nil
@@ -819,6 +1014,24 @@ func (p *route53DNS) Cleanup(ctx context.Context, fqdn, value string) error {
 		remaining = []string{value}
 	}
 	return p.change(ctx, zoneID, action, fqdn, remaining)
+}
+
+// UpsertRecord replaces the A/AAAA record set for fqdn with a single value.
+func (p *route53DNS) UpsertRecord(ctx context.Context, fqdn, rtype, value string, ttl int) error {
+	zoneID, err := p.findZone(ctx, fqdn)
+	if err != nil {
+		return err
+	}
+	body := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/"><ChangeBatch><Changes><Change><Action>UPSERT</Action><ResourceRecordSet><Name>%s</Name><Type>%s</Type><TTL>%d</TTL><ResourceRecords><ResourceRecord><Value>%s</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></Change></Changes></ChangeBatch></ChangeResourceRecordSetsRequest>`,
+		xmlEscape(fqdn+"."), rtype, ttl, value)
+	status, data, err := p.do(ctx, http.MethodPost, "/2013-04-01/hostedzone/"+zoneID+"/rrset/", []byte(body))
+	if err != nil {
+		return err
+	}
+	if status >= 400 {
+		return fmt.Errorf("Route 53 HTTP %d: %s", status, truncate(string(data), 200))
+	}
+	return nil
 }
 
 func xmlEscape(s string) string {

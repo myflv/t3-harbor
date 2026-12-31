@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -55,15 +54,16 @@ func main() {
 	}
 	defer func() { _ = server.Close() }()
 
-	if pw := server.InitialAdminPassword(); pw != "" {
-		fmt.Fprintf(os.Stderr, "\n  T3 Harbor 已创建初始管理员账号（只显示一次）\n    账号：%s\n    密码：%s\n  登录后请在右上角账号菜单中修改密码。\n\n", *adminUser, pw)
+	if server.SetupRequired() {
+		fmt.Fprintf(os.Stderr, "\n  T3 Harbor 尚未初始化：请打开控制台完成初始化向导，创建管理员账号。\n  （也可以在下次启动时传入 --admin-password 直接初始化。）\n\n")
 	}
 
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		logger.Fatalf("listen %s: %v", *addr, err)
 	}
-	tlsLn := tls.NewListener(ln, server.CertManager().TLSConfig())
+	// Serve HTTPS and plain HTTP on the same port (chosen per connection).
+	serveLn := server.WrapListener(ln)
 	httpSrv := &http.Server{
 		Handler:           server.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
@@ -81,13 +81,13 @@ func main() {
 		} else if strings.HasPrefix(port, ":") {
 			port = port[1:]
 		}
-		logger.Printf("%s listening on https://%s (data: %s)", hub.Version, *addr, *dataDir)
+		logger.Printf("%s listening on %s (HTTPS/HTTP, data: %s)", hub.Version, *addr, *dataDir)
 		if *domain != "" {
 			logger.Printf("console: https://connect.%s:%s", *domain, port)
 		} else {
 			logger.Printf("console: https://localhost:%s (configure a domain in the console to expose environments)", port)
 		}
-		if err := httpSrv.Serve(tlsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpSrv.Serve(serveLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Printf("serve: %v", err)
 			stop()
 		}

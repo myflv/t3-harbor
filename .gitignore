@@ -10,3 +10,7 @@ internal/web/dist/*
 /t3harbor
 *.test
 .DS_Store
+
+# local runtime data and secrets
+.env
+/data/

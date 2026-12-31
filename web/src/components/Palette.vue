@@ -11,7 +11,7 @@ const pages = [
   { key: 'envs', label: '环境', hint: '子域名与 t3code 实例', icon: 'server' },
   { key: 'devices', label: '设备', hint: '已配对的会话', icon: 'devices' },
   { key: 'users', label: '用户', hint: '成员与权限', icon: 'users', admin: true },
-  { key: 'domain', label: '域名与 HTTPS', hint: '访问域名、证书与 ACME', icon: 'globe', admin: true },
+  { key: 'domain', label: '域名管理', hint: '访问域名、DNS、证书与 ACME', icon: 'globe', admin: true },
   { key: 'audit', label: '审计日志', hint: '操作记录', icon: 'list', admin: true },
 ]
 

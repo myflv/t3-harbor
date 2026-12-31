@@ -15,6 +15,7 @@ var usernameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,31}$`)
 type metaView struct {
 	Version    string `json:"version"`
 	Domain     string `json:"domain"`
+	Scheme     string `json:"scheme"`
 	PublicPort int    `json:"publicPort"`
 	ConsoleURL string `json:"consoleUrl"`
 	EnvExample string `json:"envExample"`
@@ -27,6 +28,7 @@ func (s *Server) meta() metaView {
 	m := metaView{
 		Version:    s.version,
 		Domain:     ds.Domain,
+		Scheme:     ds.Scheme,
 		PublicPort: s.publicPort(),
 		ConsoleURL: s.consoleURL(),
 		TLSMode:    s.certs.State().Mode,
@@ -44,6 +46,7 @@ var dummyPasswordHash, _ = HashPassword("t3harbor-timing-equalizer")
 func (s *Server) registerAPIRoutes() {
 	m := s.mux
 	m.HandleFunc("/api/", s.handleAPINotFound)
+	m.HandleFunc("/api/setup", s.handleSetup)
 	m.HandleFunc("/api/auth/login", s.handleLogin)
 	m.HandleFunc("/api/auth/logout", s.handleLogout)
 	m.HandleFunc("/api/auth/me", s.handleMe)
@@ -67,6 +70,103 @@ func (s *Server) registerAPIRoutes() {
 
 func methodNotAllowed(w http.ResponseWriter) {
 	writeError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
+}
+
+// ---------- First-run setup ----------
+
+// handleSetup reports whether the first-run wizard is required and creates the
+// initial admin account. It is only available while the instance has no users.
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"required": s.SetupRequired()})
+	case http.MethodPost:
+		s.handleSetupCreate(w, r)
+	default:
+		methodNotAllowed(w)
+	}
+}
+
+func (s *Server) handleSetupCreate(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if !s.limiter.allow(ip, time.Now()) {
+		writeError(w, http.StatusTooManyRequests, "尝试次数过多，请稍后再试")
+		return
+	}
+	var req struct {
+		Name     string `json:"name"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := readJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	username, err := normalizeUsername(req.Username)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !usernameRE.MatchString(username) {
+		writeError(w, http.StatusBadRequest, "登录名只能包含小写字母、数字、点、下划线或连字符，长度 3-32 个字符，且以字母或数字开头")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = "管理员"
+	}
+	if len([]rune(name)) > 40 {
+		writeError(w, http.StatusBadRequest, "姓名不能超过 40 个字符")
+		return
+	}
+	if err := validatePassword(req.Password); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	hash, err := HashPassword(req.Password)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "无法保存密码")
+		return
+	}
+
+	s.setupMu.Lock()
+	n, err := s.store.CountUsers()
+	if err != nil {
+		s.setupMu.Unlock()
+		writeError(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
+	if n > 0 {
+		s.setupMu.Unlock()
+		writeError(w, http.StatusConflict, "已完成初始化，请直接登录")
+		return
+	}
+	u := &User{
+		ID:           newID("usr"),
+		Username:     username,
+		Name:         name,
+		PasswordHash: hash,
+		Role:         RoleAdmin,
+		CreatedAt:    nowUTC(),
+	}
+	err = s.store.CreateUser(u)
+	s.setupMu.Unlock()
+	if err != nil {
+		s.logf("setup create admin: %v", err)
+		writeError(w, http.StatusConflict, "初始化失败，请刷新页面后重试")
+		return
+	}
+	if err := s.createLoginSession(w, r, u); err != nil {
+		s.logf("setup session: %v", err)
+		writeError(w, http.StatusInternalServerError, "管理员已创建，但登录会话创建失败，请手动登录")
+		return
+	}
+	s.limiter.reset(ip)
+	s.audit(u, r, "初始化管理员账号", u.Username, "", "ok")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": viewUser(u, u.ID),
+		"meta": s.meta(),
+	})
 }
 
 // ---------- Auth ----------

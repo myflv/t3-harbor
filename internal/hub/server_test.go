@@ -1,9 +1,12 @@
 package hub
 
 import (
+	"crypto/tls"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHealth(t *testing.T) {
@@ -154,5 +157,37 @@ func TestHostRoutingConsoleAndMissingEnv(t *testing.T) {
 	deep := h.raw(c, http.MethodGet, "/api/health", "a.b."+testDomain, "application/json")
 	if deep.Status != http.StatusOK {
 		t.Fatalf("deep host status = %d", deep.Status)
+	}
+}
+
+func TestWrapListenerServesHTTPAndHTTPSOnSamePort(t *testing.T) {
+	h := newTestHub(t, nil)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: h.srv.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(h.srv.WrapListener(ln)) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	// Plain HTTP request on the shared port.
+	resp, err := http.Get("http://" + ln.Addr().String() + "/api/health")
+	if err != nil {
+		t.Fatalf("http request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("http status = %d", resp.StatusCode)
+	}
+
+	// TLS request on the same port using the hub's self-signed certificate.
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	resp2, err := client.Get("https://" + ln.Addr().String() + "/api/health")
+	if err != nil {
+		t.Fatalf("https request: %v", err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK || resp2.TLS == nil {
+		t.Fatalf("https status = %d tls=%v", resp2.StatusCode, resp2.TLS)
 	}
 }

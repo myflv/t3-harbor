@@ -20,8 +20,9 @@ import (
 	"time"
 )
 
-// Version is reported by /api/health and the console.
-const Version = "0.2.0"
+// Version is reported by /api/health and the console. Release builds
+// override it with -ldflags "-X github.com/myflv/t3-harbor/internal/hub.Version=vX.Y.Z".
+var Version = "0.3.0"
 
 // Config configures a hub Server.
 type Config struct {
@@ -69,7 +70,7 @@ type Server struct {
 	bgCancel context.CancelFunc
 	bgWG     sync.WaitGroup
 
-	initialAdminPassword string
+	setupMu sync.Mutex // serializes the first-run admin setup wizard
 
 	syncMu sync.Map // hostID -> *sync.Mutex
 
@@ -191,9 +192,13 @@ func (s *Server) Handler() http.Handler {
 // Store exposes the persistence layer (used by tests and tools).
 func (s *Server) Store() *Store { return s.store }
 
-// InitialAdminPassword returns the generated bootstrap password, if the admin
-// account was created without an explicit password. Empty otherwise.
-func (s *Server) InitialAdminPassword() string { return s.initialAdminPassword }
+// SetupRequired reports whether the instance still has no accounts and must
+// be initialized through the first-run wizard (or an explicit --admin-password
+// bootstrap on a later start).
+func (s *Server) SetupRequired() bool {
+	n, err := s.store.CountUsers()
+	return err == nil && n == 0
+}
 
 // CertManager returns the certificate manager.
 func (s *Server) CertManager() *CertManager { return s.certs }
@@ -232,31 +237,31 @@ func (s *Server) bootstrapAdmin() error {
 	if n > 0 {
 		return nil
 	}
-	password := s.cfg.AdminPassword
-	generated := false
-	if password == "" {
-		password = generatePassword(16)
-		generated = true
+	// Without an explicit password the instance starts uninitialized and the
+	// console shows the first-run wizard to create the admin account.
+	if s.cfg.AdminPassword == "" {
+		return nil
 	}
-	hash, err := HashPassword(password)
+	if err := validatePassword(s.cfg.AdminPassword); err != nil {
+		return fmt.Errorf("invalid --admin-password: %w", err)
+	}
+	hash, err := HashPassword(s.cfg.AdminPassword)
 	if err != nil {
 		return err
 	}
+	username := strings.ToLower(strings.TrimSpace(s.cfg.AdminUsername))
+	if !usernameRE.MatchString(username) {
+		return fmt.Errorf("invalid --admin-user %q", username)
+	}
 	u := &User{
 		ID:           newID("usr"),
-		Username:     strings.ToLower(strings.TrimSpace(s.cfg.AdminUsername)),
+		Username:     username,
 		Name:         s.cfg.AdminName,
 		PasswordHash: hash,
 		Role:         RoleAdmin,
 		CreatedAt:    nowUTC(),
 	}
-	if err := s.store.CreateUser(u); err != nil {
-		return err
-	}
-	if generated {
-		s.initialAdminPassword = password
-	}
-	return nil
+	return s.store.CreateUser(u)
 }
 
 func generatePassword(n int) string {
@@ -282,6 +287,9 @@ func (s *Server) domainSettings() DomainSettings {
 	}
 	if ds.PublicPort == 0 {
 		ds.PublicPort = parsePortFromAddr(s.cfg.Addr)
+	}
+	if ds.Scheme != "http" {
+		ds.Scheme = "https"
 	}
 	return ds
 }
@@ -315,7 +323,7 @@ func (s *Server) envURL(name string) string {
 	if ds.Domain == "" {
 		return ""
 	}
-	return "https://" + hostWithPort(name+"."+ds.Domain, s.publicPort())
+	return ds.Scheme + "://" + hostWithPort(name+"."+ds.Domain, s.publicPort())
 }
 
 // consoleURL builds the public URL of the console, or "" when no domain is configured.
@@ -324,7 +332,7 @@ func (s *Server) consoleURL() string {
 	if ds.Domain == "" {
 		return ""
 	}
-	return "https://" + hostWithPort("connect."+ds.Domain, s.publicPort())
+	return ds.Scheme + "://" + hostWithPort("connect."+ds.Domain, s.publicPort())
 }
 
 // ---------- HTTP dispatch ----------

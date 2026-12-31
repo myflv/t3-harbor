@@ -715,7 +715,9 @@ select.input {
 .check-panel .badge.ok { white-space: normal; text-align: right; }
 .acme-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
 .acme-fields > label.field,
-.acme-fields > .field-full { grid-column: 1 / -1; }
+.acme-fields > .field-full,
+.acme-fields > .form-grid { grid-column: 1 / -1; }
+.dns-rec { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .upload-form { border-top: 1px solid var(--border); padding-top: 14px; }
 .check-row { margin-top: 14px; }
 .check-row span { line-height: 1.55; }

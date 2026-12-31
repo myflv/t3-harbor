@@ -1,0 +1,13 @@
+.git
+.github
+.gitignore
+.t3probe
+*.md
+bin
+data
+web/node_modules
+internal/web/dist
+*.test
+.DS_Store
+.env
+.env.*

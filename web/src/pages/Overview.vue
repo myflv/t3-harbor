@@ -188,7 +188,7 @@ function openPair(e) {
           </button>
           <div v-if="isAdmin" style="margin: 10px 18px 0">
             <button class="btn btn-sm btn-block" type="button" @click="goPage('domain')">
-              <svg class="ic"><use href="#i-globe" /></svg>域名与 HTTPS 设置
+              <svg class="ic"><use href="#i-globe" /></svg>域名管理
             </button>
           </div>
           <div v-if="selfSigned && isAdmin" class="note-inline" style="margin: 12px 18px 0">

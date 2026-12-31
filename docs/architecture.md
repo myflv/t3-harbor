@@ -59,19 +59,20 @@
 
 | 位置 | 职责 | 不负责 |
 |---|---|---|
-| `cmd/t3harbor` | 组合根：解析参数、构造 `hub.Config`、注入 `web.Assets()`、挂 TLS Listener、信号优雅退出 | 业务逻辑 |
+| `cmd/t3harbor` | 组合根：解析参数、构造 `hub.Config`、注入 `web.Assets()`、用 `Server.WrapListener` 包装监听器（HTTP/HTTPS 同端口）、信号优雅退出 | 业务逻辑 |
 | `cmd/t3harbor-agent` | 组合根：解析参数、构造 `agent.Config`、信号处理 | 业务逻辑 |
 | `internal/protocol` | Hub↔Agent 线协议：帧类型、控制操作常量、`EnvSpec`/`EnvStatus`、同步/配对/设备结构、大小上限（4 MiB）。纯数据结构，无 IO | 传输与重试 |
 | `internal/agent` | 出站隧道客户端（重连、yamux 流处理）、t3code 进程监管（对账、启动探测、退避、进程组停止、接管）、HTTP 桥接、`t3` CLI 适配（`pair`/`session list`/`session revoke`） | 用户与权限、域名 |
 | `internal/hub/server.go` | 组装依赖（Store→TunnelManager→EnvProxy→CertManager）、根 Handler、Host 分类与分发、SPA 托管（CSP 等安全头、immutable 静态资源、SPA 回退）、健康检查、后台循环启动 | 具体业务路由 |
-| `internal/hub/auth.go` + `api.go` | Argon2id 哈希、登录 Cookie（`t3harbor_session`）、会话创建/校验/撤销、IP 限流与账号锁定、`requireAuth`/`requireAdmin` 中间件、用户与主机 CRUD、租户隔离判定 | 隧道与代理 |
+| `internal/hub/auth.go` + `api.go` | 首次启动初始化（`/api/setup`，仅在零账号时开放）、Argon2id 哈希、登录 Cookie（`t3harbor_session`）、会话创建/校验/撤销、IP 限流与账号锁定、`requireAuth`/`requireAdmin` 中间件、用户与主机 CRUD、租户隔离判定 | 隧道与代理 |
 | `internal/hub/api_envs.go` | 环境 CRUD 与校验、配对（调 `OpPair` 并改写为公网地址）、设备列表缓存与撤销、概览聚合、审计查询 | 证书与 ACME |
-| `internal/hub/api_settings.go` | 域名/端口设置、ACME 配置（密钥脱敏、留空保留、`__clear__`）、自签重签、证书上传、触发签发、访问检查 | 证书内部实现 |
+| `internal/hub/api_settings.go` | 域名/协议（http/https）/端口/服务器 IP 设置、DNS 账号与 ACME 配置（密钥脱敏、留空保留、`__clear__`）、自动写入解析记录、自签重签、证书上传、触发签发、访问检查 | 证书内部实现 |
 | `internal/hub/store.go` + `schema.sql` | 数据模型与 SQL；WAL、外键级联、单连接串行写；会话与审计清理；`VACUUM INTO` 备份 | HTTP 语义 |
+| `internal/hub/listener.go` | 同端口 HTTP/HTTPS 识别：Accept 时读首字节，`0x16` 走 `tls.Server`，其余按明文 HTTP 交给 `http.Server`；切换访问协议无需重启 | 业务逻辑 |
 | `internal/hub/tunnel.go` | 隧道鉴权（token hash）、WebSocket 升级、yamux 服务端、单主机连接表与“新连接替换旧连接”、控制流 `Call`（带截止时间）、`CloseHost`/`CloseAll` | 业务语义（配对/设备在 agent） |
 | `internal/hub/proxy.go` | 虚拟主机反向代理：按环境名合成地址 `<env>:80`，`DialContext` 打开 yamux 数据流；流式刷新；`X-Forwarded-*` 处理；`Location` 重写；404/503 错误页（JSON/HTML 协商） | 会话鉴权（由 t3code 负责） |
 | `internal/hub/certs.go` | `CertManager`：当前证书的原子状态、`GetCertificate` 热加载、自签生成与域名变更重签、上传校验（覆盖 `connect.<d>` 与 `probe.<d>`）、访问检查辅助、后台循环（同步/续期/清理） | DNS API 细节 |
-| `internal/hub/acme.go` + `dns.go` | ACME 账户密钥、订单（`<d>` + `*.<d>`）、DNS-01 挑战、传播等待、证书链落盘、30 天内自动续期；六个 DNS 适配器（腾讯云、Cloudflare、阿里云、华为云、Route 53、Hook） | 前端交互 |
+| `internal/hub/acme.go` + `dns.go` | ACME 账户密钥、订单（`<d>` + `*.<d>`）、DNS-01 挑战、传播等待、证书链落盘、30 天内自动续期；六个 DNS 适配器同时实现 TXT 挑战记录与 A/AAAA 地址记录管理（`DNSRecordManager`） | 前端交互 |
 | `internal/web` + `web/` | `go:embed` 嵌入前端构建产物；Vue 3 SPA：真实 API 调用、6 秒轮询核心视图、按角色裁剪导航、配对二维码、命令面板、审计导出 | 业务判定（全部由后端判定） |
 
 前端是纯展示层：所有权限、租户隔离、校验都在后端完成；前端隐藏入口只是体验优化。
@@ -139,7 +140,33 @@ Hub DB（唯一真相源）                      Agent（执行器，本地 stat
 - **接管（adopt）**：Agent 重启时读取 `state.json` 中的 pid 与端口，核对 pid 仍存活且探测目标确实是 t3code，则接管而不重复启动。端口分配在首次同步时落盘，避免重启后换端口起第二个实例。
 - **移除主机**：Hub 关闭隧道并通过外键级联删除其环境与配对记录；Agent 收到空列表后停止托管进程，但保留 `t3/<env>` 数据目录。
 
-### 4.4 TLS 与证书
+### 4.4 首次启动初始化与域名/DNS 配置
+
+```
+首次启动（无账号）
+  → GET /api/auth/me 401 → GET /api/setup {required:true} → SPA 显示初始化向导
+  → POST /api/setup {name, username, password}
+      → setupMu 串行化 → CountUsers()==0 校验 → Argon2id 落库（admin）
+      → 创建登录会话 Cookie → 返回 user + meta → 进入控制台
+  → 之后 /api/setup POST 返回 409
+
+域名管理（一页完成域名 + DNS + 证书）
+  → PUT /api/settings/domain {domain, publicPort, scheme, ipv4, ipv6}
+  → PUT /api/settings/acme   {provider, 云平台凭据…}（凭据脱敏保存；提交输出端口后用于 ACME 与 DNS 写入）
+  → POST /api/settings/dns/apply
+      → 校验域名、IP 与 providerReady
+      → newDNSProvider(cfg) 断言 DNSRecordManager
+      → 对 connect.<d> 与 *.<d> × {IPv4→A, IPv6→AAAA} 逐条 UpsertRecord
+      → 返回逐条结果与审计；失败保留每条错误供 UI 展示
+  → POST /api/settings/check → 解析 connect 与随机探测子域，逐条比对期望记录与证书覆盖
+```
+
+- `DomainSettings.Scheme` 为 `https`（默认）或 `http`，只影响生成的 `consoleUrl`/`envUrl`/配对链接与页面提示；`consoleURL()` 与 `envURL()` 按协议拼接。
+- 同端口兼容：`sniffListener` 按连接首字节区分 TLS 与明文 HTTP，因此切换协议不需要重启进程，也不要求第二个端口。
+- HTTP 模式不要求云平台账号与证书；手动添加解析记录即可使用。HTTPS 模式可使用自签/上传证书；只有选择 ACME 或「自动写入解析记录」时才调用云平台 API。
+- 云平台账号（`ACMEConfig`）在 API 中始终脱敏，只返回 `secretsConfigured` 标志。
+
+### 4.5 TLS 与证书
 
 - `CertManager` 持有当前 `TLSState`（模式、PEM、覆盖域名、签发者、有效期、最近错误）。TLS Listener 的 `GetCertificate` 每次握手读取最新状态，**热加载**不需要重启；`NextProtos` 固定为 `http/1.1`，避免 HTTP/2 与流式代理的额外复杂度。
 - **自签**：ECDSA P-256，SAN 覆盖 `<domain>`、`*.<domain>`、`connect.<domain>`、`localhost`、`127.0.0.1`、`::1`；保存域名时若当前是自签模式则自动重签。
@@ -161,7 +188,8 @@ Hub DB（唯一真相源）                      Agent（执行器，本地 stat
 
 | 边界 | 攻击面 | 控制 |
 |---|---|---|
-| 公网 → 控制台 | 密码爆破、会话劫持、CSRF、XSS、枚举 | Argon2id；IP 级 30 次/分限流；单账号 5 次失败锁 5 分钟；未知账号走假哈希；Cookie HttpOnly + SameSite=Lax（30 天，库中仅存哈希）；写请求校验 `Origin` 与 `Host`；SPA 带 CSP、X-Frame-Options、nosniff、Referrer-Policy；未知账号/资源统一 404 或 401，不泄露存在性 |
+| 公网 → 控制台 | 密码爆破、会话劫持、CSRF、XSS、枚举、抢注初始管理员 | Argon2id；IP 级 30 次/分限流；单账号 5 次失败锁 5 分钟；未知账号走假哈希；Cookie HttpOnly + SameSite=Lax（30 天，库中仅存哈希）；写请求校验 `Origin` 与 `Host`；SPA 带 CSP、X-Frame-Options、nosniff、Referrer-Policy；未知账号/资源统一 404 或 401，不泄露存在性；`/api/setup` 仅在零账号时可用，用互斥锁串行化创建，创建后永久 409 |
+| 传输层 | 明文窃听（HTTP 模式） | 默认 HTTPS；HTTP 为显式可选项，界面明确提示仅适合内网/调试，切换无需重启；Cookie 不设 `Secure` 以兼容 HTTP 与自签 HTTPS |
 | 控制台 → 资源 | 水平越权 | 所有查询按 `owner_id` 过滤（管理员可见全部）；`canAccessOwner` 在单资源入口再次校验；越权返回 404 而非 403 |
 | 主机 → Hub | 伪造令牌、旧令牌重放、连接劫持 | TLS；`Authorization: Bearer t3h_...`，库中仅存 SHA-256；令牌只在创建/轮换时返回一次；轮换后立即 `CloseHost` 踢掉旧连接并拒绝旧令牌；单主机新连接替换旧连接 |
 | 主机 → Hub 消息 | 恶意/异常 agent 耗尽资源 | 控制帧上限 4 MiB；流级超时；控制调用 30/40 秒截止；协议解析失败即关流 |
@@ -229,5 +257,6 @@ Hub DB（唯一真相源）                      Agent（执行器，本地 stat
 
 - **ACME 真实云验证**：六个 DNS 适配器的签名、记录增删与清理均有基于假 HTTP 端点的单元测试，但仓库内没有真实云凭据，未在真实 DNS 服务商上完成端到端签发。上线前请用 ACME staging 或测试域名验证一次。
 - **单节点**：SQLite 与内存隧道表决定了当前版本只支持单 Hub 实例；多副本方案见第 9 节。
+- **构建与发布**：`Dockerfile` 多阶段构建（`web` → `build` → `hub` / `agent`）；推送 `vX.Y.Z` 标签触发 CI 测试通过后构建并推送 GHCR 多架构镜像（`X.Y.Z`、`X.Y`、`latest`）并创建 GitHub Release，版本号经 `-ldflags -X` 注入 `hub.Version`/`agent.Version`；`main` 仅推送 `main`/`sha` 开发标签，不覆盖 `latest`；镜像以非 root（uid 10001）运行，`/data` 为持久化目录。
 - **t3code 依赖**：主机必须安装 t3 CLI；不同版本的 `t3 pair` / `t3 auth session` 输出格式变化由 `internal/agent` 的解析层隔离，需要跟随适配。
 - **环境访问控制**：Hub 不拦截环境子树请求，由 t3code 自身的会话校验保证安全；如果未来需要在 Hub 侧加统一门禁，可在 `EnvProxy.ServeEnv` 前加一层校验中间件。

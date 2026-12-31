@@ -1,0 +1,19 @@
+services:
+  hub:
+    image: ghcr.io/myflv/t3-harbor:latest
+    container_name: t3harbor
+    restart: unless-stopped
+    # 直接使用宿主机网络：监听端口、对外端口与 DNS/ACME 回调都按宿主机地址工作
+    network_mode: host
+    environment:
+      # 可选：不填则首次打开控制台进入初始化向导创建管理员
+      T3HARBOR_ADMIN_PASSWORD: ${T3HARBOR_ADMIN_PASSWORD:-}
+    command:
+      # 例如 T3HARBOR_PORT=7443 → https://connect.<域名>:7443（HTTP 模式同理）
+      - --addr=:${T3HARBOR_PORT:-18443}
+      - --data-dir=/data
+      - --domain=${T3HARBOR_DOMAIN:-}
+    volumes:
+      # 宿主机目录需要允许容器内 uid 10001 写入：
+      #   mkdir -p data && sudo chown -R 10001:10001 data
+      - ${T3HARBOR_DATA:-./data}:/data

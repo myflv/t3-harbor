@@ -111,10 +111,15 @@ type AuditEntry struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// DomainSettings controls public addressing.
+// DomainSettings controls public addressing and the server addresses that
+// the managed DNS records should point at.
 type DomainSettings struct {
 	Domain     string `json:"domain"`
 	PublicPort int    `json:"publicPort"`
+	// Scheme is the public URL scheme: "https" (default) or "http".
+	Scheme string `json:"scheme,omitempty"`
+	IPv4   string `json:"ipv4,omitempty"`
+	IPv6   string `json:"ipv6,omitempty"`
 }
 
 // ACMEConfig holds DNS-01 issuance settings. Secret fields are stored in the
@@ -234,13 +239,35 @@ type TLSView struct {
 // SettingsView is returned by GET /api/settings.
 type SettingsView struct {
 	Domain     string          `json:"domain"`
+	Scheme     string          `json:"scheme"`
 	PublicPort int             `json:"publicPort"`
+	IPv4       string          `json:"ipv4,omitempty"`
+	IPv6       string          `json:"ipv6,omitempty"`
 	ConsoleURL string          `json:"consoleUrl"`
 	EnvExample string          `json:"envExample"`
 	Port       int             `json:"port"`
 	TLS        TLSView         `json:"tls"`
 	ACME       ACMEConfig      `json:"acme"`
 	ACMEHas    map[string]bool `json:"acmeConfigured"`
+}
+
+// DNSRecordResult is the outcome of one managed DNS record write.
+type DNSRecordResult struct {
+	FQDN  string `json:"fqdn"`
+	Type  string `json:"type"`
+	Value string `json:"value"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// DNSRecordCheck describes one expected address record and whether it resolves
+// to the configured value.
+type DNSRecordCheck struct {
+	FQDN     string   `json:"fqdn"`
+	Type     string   `json:"type"`
+	Value    string   `json:"value"`
+	Resolved []string `json:"resolved,omitempty"`
+	OK       bool     `json:"ok"`
 }
 
 // DeviceView is one paired device (t3code session) joined with its env/host.
@@ -310,11 +337,10 @@ func (e Env) MarshalJSON() ([]byte, error) {
 	return json.Marshal(alias(e))
 }
 
-// acmeConfigComplete reports whether the credentials needed for the selected
-// provider are present.
-func (c ACMEConfig) ready() error {
+// providerReady reports whether the selected DNS provider has credentials.
+func (c ACMEConfig) providerReady() error {
 	missing := func(name string) error { return &acmeConfigError{missing: name} }
-	switch c.Provider {
+	switch strings.TrimSpace(c.Provider) {
 	case "tencentcloud":
 		if strings.TrimSpace(c.TencentSecretID) == "" || strings.TrimSpace(c.TencentSecretKey) == "" {
 			return missing("腾讯云 SecretId / SecretKey")
@@ -342,8 +368,16 @@ func (c ACMEConfig) ready() error {
 	default:
 		return missing("DNS 服务商")
 	}
+	return nil
+}
+
+// ready reports whether the configuration can issue an ACME certificate.
+func (c ACMEConfig) ready() error {
+	if err := c.providerReady(); err != nil {
+		return err
+	}
 	if strings.TrimSpace(c.Email) == "" {
-		return missing("ACME 账户邮箱")
+		return &acmeConfigError{missing: "ACME 账户邮箱"}
 	}
 	return nil
 }

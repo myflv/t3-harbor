@@ -7,7 +7,7 @@ let resetting = false
 let modalSeq = 0
 
 export const state = reactive({
-  view: 'loading', // loading | login | app
+  view: 'loading', // loading | setup | login | app
   page: 'overview',
   user: null,
   meta: null,
@@ -23,6 +23,8 @@ export const state = reactive({
   toast: null,
   loginError: '',
   authBusy: false,
+  setupError: '',
+  setupBusy: false,
 })
 
 export class ApiError extends Error {
@@ -102,6 +104,7 @@ function applySettings(settings) {
     ...state.meta,
     domain: settings.domain,
     publicPort: settings.publicPort,
+    scheme: settings.scheme || 'https',
     consoleUrl: settings.consoleUrl,
     envExample: settings.envExample,
     tlsMode: settings.tls?.mode || 'selfsigned',
@@ -119,8 +122,42 @@ export async function bootstrap() {
     await refreshAll()
     startPolling()
   } catch (err) {
+    if (err.status === 401) {
+      try {
+        const setup = await api('/api/setup')
+        if (setup?.required) {
+          state.view = 'setup'
+          state.loginError = ''
+          return
+        }
+      } catch {
+        // Fall through to the login screen if the status probe fails.
+      }
+      state.view = 'login'
+      state.loginError = ''
+      return
+    }
     state.view = 'login'
-    state.loginError = err.status === 401 ? '' : err.message
+    state.loginError = err.message
+  }
+}
+
+export async function submitSetup({ name, username, password }) {
+  if (state.setupBusy) return
+  state.setupBusy = true
+  state.setupError = ''
+  try {
+    const res = await api('/api/setup', { method: 'POST', body: { name, username, password } })
+    state.user = res.user
+    state.meta = res.meta
+    state.view = 'app'
+    state.page = 'overview'
+    await refreshAll()
+    startPolling()
+  } catch (err) {
+    state.setupError = err.message
+  } finally {
+    state.setupBusy = false
   }
 }
 
@@ -305,11 +342,20 @@ export async function refreshAudit() {
 
 // ---------- Settings / TLS ----------
 
-export async function saveDomain(domain, publicPort) {
-  const res = await api('/api/settings/domain', { method: 'PUT', body: { domain, publicPort: Number(publicPort) || 0 } })
+export async function saveDomain(domain, publicPort, ipv4 = '', ipv6 = '', scheme = 'https') {
+  const res = await api('/api/settings/domain', {
+    method: 'PUT',
+    body: { domain, publicPort: Number(publicPort) || 0, scheme: scheme || 'https', ipv4: ipv4 || '', ipv6: ipv6 || '' },
+  })
   applySettings(res.settings)
   await refreshCore()
   return res.settings
+}
+
+export async function applyDNSRecords() {
+  const res = await api('/api/settings/dns/apply', { method: 'POST', body: {} })
+  if (res.settings) applySettings(res.settings)
+  return res
 }
 
 export async function saveACME(config) {

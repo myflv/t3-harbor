@@ -31,8 +31,9 @@ import (
 	"github.com/myflv/t3-harbor/internal/protocol"
 )
 
-// Version is reported to the hub.
-const Version = "0.2.0"
+// Version is reported to the hub. Release builds override it with
+// -ldflags "-X github.com/myflv/t3-harbor/internal/agent.Version=vX.Y.Z".
+var Version = "0.3.0"
 
 // Config configures an Agent.
 type Config struct {
