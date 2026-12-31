@@ -15,7 +15,12 @@ const hubOrigin = computed(() => {
   return window.location.origin
 })
 const selfSigned = computed(() => (state.meta?.tlsMode || 'selfsigned') === 'selfsigned')
-const installCmd = 'go install github.com/myflv/t3-harbor/cmd/t3harbor-agent@latest'
+const installCmd = computed(() => {
+  const v = String(state.meta?.version || '').trim()
+  const isRelease = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(v)
+  const tail = isRelease ? `sh -s -- --version v${v}` : 'sh'
+  return `curl -fsSL https://raw.githubusercontent.com/myflv/t3-harbor/main/scripts/install.sh | ${tail}`
+})
 const runCmd = computed(() => {
   const insecure = selfSigned.value ? ' --insecure' : ''
   return `t3harbor-agent --hub ${hubOrigin.value} --token ${created.value?.token || ''}${insecure}`
@@ -100,7 +105,7 @@ async function finish() {
 
       <div class="cmd-step">
         <div class="cmd-step-head">
-          <span class="field-label">1 · 安装 agent（需要 Go 1.21+，主机上还需要已安装 t3 CLI）</span>
+          <span class="field-label">1 · 安装 agent（自动识别平台，从 GitHub Release 下载并校验 SHA-256；主机上还需要已安装 t3 CLI）</span>
           <button class="btn btn-sm btn-quiet" type="button" @click="copyText(installCmd)">复制</button>
         </div>
         <pre class="cmd-box"><code>{{ installCmd }}</code></pre>

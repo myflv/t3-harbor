@@ -67,7 +67,13 @@ docker compose up -d
 docker compose logs -f hub
 ```
 
-主机端 agent 通常直接跑在宿主机上（推荐，因为它要管理本机的 t3code 进程与数据）。客户端不提供 Docker 镜像，而是随 GitHub Release 发布二进制（`linux` / `darwin` × `amd64` / `arm64`）：
+主机端 agent 通常直接跑在宿主机上（推荐，因为它要管理本机的 t3code 进程与数据）。客户端不提供 Docker 镜像，而是随 GitHub Release 发布二进制（`linux` / `darwin` × `amd64` / `arm64`），用安装脚本一键下载并校验（控制台「添加主机」弹窗也会给出带当前 Hub 版本的命令）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/myflv/t3-harbor/main/scripts/install.sh | sh -s -- --version v0.3.0
+```
+
+脚本会自动识别系统与架构，下载对应 Release 包、校验 SHA-256 并安装到 `/usr/local/bin`（无写权限时使用 `sudo`；也可以用 `--dir ~/.local/bin` 指定目录）。手动安装等价于：
 
 ```bash
 # 以 Linux amd64 为例，按主机平台选择对应文件（见 Releases 页面）
@@ -298,6 +304,7 @@ web/                 Vue 3 + Vite 控制台
   src/components/    弹窗、配对二维码、命令面板、图标
   src/store.js       真实 API 调用、轮询与视图状态
   src/style.css      设计 token 与组件样式
+scripts/install.sh   客户端一键安装脚本（下载 Release 二进制并校验 SHA-256）
 docs/architecture.md 架构设计文档
 Dockerfile           多阶段构建（web → build → hub 镜像）
 docker-compose.yml   host 网络编排示例
